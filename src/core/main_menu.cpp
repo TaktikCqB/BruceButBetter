@@ -8,32 +8,7 @@ MainMenu::MainMenu() {
     _menuItems = {
         &wifiMenu,
         &bleMenu,
-        &rfMenu,
-        &rfidMenu,
-        &irMenu,
-        &othersMenu, // Bad USB & HID tools live here
-        &nrf24Menu,
-#if !defined(LITE_VERSION) && !defined(DISABLE_LORA)
-        &loraMenu,
-#endif
-#if defined(FM_SI4713) && !defined(LITE_VERSION) && !defined(DISABLE_FM)
-        &fmMenu,
-#endif
-#ifdef HAS_SI5351
-        &si5351Menu,
-#endif
-#if !defined(LITE_VERSION) && !defined(DISABLE_ETHERNET)
-        &ethernetMenu,
-#endif
-#ifndef DISABLE_GPS
-        &gpsMenu,
-#endif
         &fileMenu,
-#if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
-        &scriptsMenu,
-#endif
-        &selfTestMenu,
-        &clockMenu,
         &configMenu,
     };
 
@@ -41,6 +16,153 @@ MainMenu::MainMenu() {
 }
 
 MainMenu::~MainMenu() {}
+
+#if defined(HAS_TOUCH) && !UI_COMPACT
+struct MainTileRect {
+    int x;
+    int y;
+    int w;
+    int h;
+};
+
+static MainTileRect getMainTileRect(int idx, int total) {
+    MainTileRect r = {0, 0, 0, 0};
+    if (total <= 0 || idx < 0 || idx >= total) return r;
+
+    const int marginX = 6;
+    const int gapX = 8;
+    const int gapY = 6;
+    const int topY = STATUS_BAR_HEIGHT + 2;
+    const int availH = tftHeight - topY - 4;
+    const int colW = (tftWidth - 2 * marginX - gapX) / 2;
+
+    if (total <= 2) {
+        r.w = (total == 1) ? (tftWidth - 2 * marginX) : colW;
+        r.h = availH;
+        r.x = marginX + idx * (colW + gapX);
+        r.y = topY;
+        return r;
+    }
+
+    const int topH = (availH - gapY) * 65 / 100;
+    const int botH = availH - gapY - topH;
+    if (idx < 2) {
+        r.x = marginX + idx * (colW + gapX);
+        r.y = topY;
+        r.w = colW;
+        r.h = topH;
+    } else {
+        const int botIdx = idx - 2;
+        const int botCount = total - 2;
+        const int botW = (botCount == 1) ? (tftWidth - 2 * marginX) : colW;
+        r.x = marginX + botIdx * (colW + gapX);
+        r.y = topY + topH + gapY;
+        r.w = botW;
+        r.h = botH;
+    }
+    return r;
+}
+
+int mainMenuHitTile(int tx, int ty, int total) {
+    if (ty >= tftHeight) return -1;
+    for (int i = 0; i < total; ++i) {
+        MainTileRect r = getMainTileRect(i, total);
+        if (tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h) return i;
+    }
+    return -1;
+}
+
+static void drawTileVectorIcon(const String &name, int cx, int cy, uint16_t color, uint16_t bg, bool hero) {
+    if (name.equalsIgnoreCase("WiFi")) {
+        int dy = hero ? 12 : 7;
+        int dotR = hero ? 4 : 2;
+        tft.fillCircle(cx, cy + dy, dotR, color);
+        if (hero) {
+            tft.drawArc(cx, cy + dy, 13, 10, 130, 230, color, bg);
+            tft.drawArc(cx, cy + dy, 22, 19, 130, 230, color, bg);
+            tft.drawArc(cx, cy + dy, 31, 28, 130, 230, color, bg);
+        } else {
+            tft.drawArc(cx, cy + dy, 10, 8, 130, 230, color, bg);
+            tft.drawArc(cx, cy + dy, 16, 14, 130, 230, color, bg);
+        }
+    } else if (name.equalsIgnoreCase("BLE")) {
+        int h = hero ? 19 : 11;
+        int w = hero ? 11 : 6;
+        // Bluetooth rune drawn with bold double lines
+        for (int ox = 0; ox <= 1; ++ox) {
+            tft.drawLine(cx + ox, cy - h, cx + ox, cy + h, color);
+            tft.drawLine(cx + ox, cy - h, cx + w + ox, cy - h / 2, color);
+            tft.drawLine(cx + w + ox, cy - h / 2, cx - w + ox, cy + h / 2, color);
+            tft.drawLine(cx + ox, cy + h, cx + w + ox, cy + h / 2, color);
+            tft.drawLine(cx + w + ox, cy + h / 2, cx - w + ox, cy - h / 2, color);
+        }
+    } else if (name.equalsIgnoreCase("Files")) {
+        // Folder outline
+        int fw = 22, fh = 15;
+        int fx = cx - fw / 2, fy = cy - fh / 2;
+        tft.drawRoundRect(fx, fy + 3, fw, fh - 3, 2, color);
+        tft.fillRect(fx, fy, 9, 4, color);
+    } else if (name.equalsIgnoreCase("Config")) {
+        // Gear icon
+        tft.fillCircle(cx, cy, 8, color);
+        tft.fillCircle(cx, cy, 4, bg);
+        for (int a = 0; a < 8; ++a) {
+            int dx = (a == 0 || a == 4) ? 0 : ((a > 0 && a < 4) ? 9 : -9);
+            int dy = (a == 2 || a == 6) ? 0 : ((a > 2 && a < 6) ? 9 : -9);
+            if (a == 1 || a == 3 || a == 5 || a == 7) {
+                dx = (dx * 7) / 10;
+                dy = (dy * 7) / 10;
+            }
+            tft.fillCircle(cx + dx, cy + dy, 2, color);
+        }
+    }
+}
+
+void drawTouchMainMenu(int selectedIndex, const std::vector<Option> &items) {
+    uint8_t oldDatum = tft.getTextDatum();
+    uint16_t pri = bruceConfig.priColor;
+    uint16_t bg = bruceConfig.bgColor;
+    uint16_t sec = getColorVariation(pri, 18, 0);
+
+    drawStatusBar();
+    tft.fillRect(0, STATUS_BAR_HEIGHT, tftWidth, tftHeight - STATUS_BAR_HEIGHT, bg);
+
+    const int total = static_cast<int>(items.size());
+    for (int i = 0; i < total; ++i) {
+        MainTileRect r = getMainTileRect(i, total);
+        const bool hero = (i < 2 && total > 2) || total <= 2;
+        const bool focused = (i == selectedIndex);
+        uint16_t fill = focused ? pri : bg;
+        uint16_t border = focused ? pri : sec;
+        uint16_t fg = focused ? bg : pri;
+
+        tft.fillRoundRect(r.x, r.y, r.w, r.h, 8, fill);
+        tft.drawRoundRect(r.x, r.y, r.w, r.h, 8, border);
+        if (!focused && hero) {
+            tft.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 7, pri);
+        }
+
+        String label = items[i].label;
+        if (hero) {
+            drawTileVectorIcon(label, r.x + r.w / 2, r.y + r.h / 2 - 14, fg, fill, true);
+            tft.setTextSize(FG);
+            tft.setTextDatum(MC_DATUM);
+            tft.setTextColor(fg, fill);
+            tft.drawString(label, r.x + r.w / 2, r.y + r.h - 20);
+        } else {
+            drawTileVectorIcon(label, r.x + 28, r.y + r.h / 2, fg, fill, false);
+            tft.setTextSize(FM);
+            tft.setTextDatum(ML_DATUM);
+            tft.setTextColor(fg, fill);
+            tft.drawString(label, r.x + 50, r.y + r.h / 2);
+        }
+    }
+
+    tft.setTextDatum(oldDatum);
+    tft.setTextSize(FM);
+    TouchFooter();
+}
+#endif
 
 void MainMenu::begin(void) {
     returnToMenu = false;
@@ -67,6 +189,16 @@ void MainMenu::begin(void) {
                      MenuItemInterface *obj = static_cast<MenuItemInterface *>(menuItem);
 #if defined(UI_COMPACT) && UI_COMPACT
                      obj->draw(); // whole icon grid, status bar included
+#elif defined(HAS_TOUCH)
+                     int focusedIdx = 0;
+                     for (size_t k = 0; k < options.size(); ++k) {
+                         if (options[k].hoverPointer == menuItem) {
+                             focusedIdx = static_cast<int>(k);
+                             break;
+                         }
+                     }
+                     drawTouchMainMenu(focusedIdx, options);
+                     return true;
 #else
                      drawMainBorder(false);
 

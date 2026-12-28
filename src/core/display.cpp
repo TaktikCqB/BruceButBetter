@@ -123,7 +123,7 @@ void displayScrollingText(const String &text, Opt_Coord &coord) {
             coord.y,
             (coord.size - 1) * LW * tft.getTextSize(),
             LH * tft.getTextSize(),
-            bruceConfig.bgColor
+            coord.bgcolor
         ); // Clear display area
         tft.setCursor(coord.x, coord.y);
         tft.setCursor(coord.x, coord.y);
@@ -138,28 +138,191 @@ void displayScrollingText(const String &text, Opt_Coord &coord) {
 
 /***************************************************************************************
 ** Function name: TouchFooter
-** Description:   Draw touch screen footer
+** Description:   Draw finger-friendly 4-button navigation bar: [ ▲ ] [ < Back ] [ Home ] [ ▼ ]
 ***************************************************************************************/
 void TouchFooter(uint16_t color) {
-    tft.drawRoundRect(5, tftHeight + 2, tftWidth - 10, 43, 5, color);
-    tft.setTextColor(color);
+#if defined(HAS_TOUCH)
+    uint8_t oldDatum = tft.getTextDatum();
+    uint16_t bg = bruceConfig.bgColor;
+    uint16_t border = color;
+    const int barH = TOUCH_FOOTER_H;
+    const int barY = tftHeight;
+    const int btnY = barY + 3;
+    const int btnH = barH - 6;
+    const int arrowSlot = tftWidth / 6;
+    const int arrowW = arrowSlot - 4;
+    const int midX0 = arrowSlot + 1;
+    const int midW = (tftWidth - 2 * arrowSlot - 6) / 2;
+    const int midX1 = midX0 + midW + 4;
+    const int rightX = tftWidth - arrowW - 3;
+
+    tft.fillRect(0, barY, tftWidth, barH, bg);
+    tft.drawFastHLine(0, barY, tftWidth, border);
+
+    // [ ▲ ] Up button
+    tft.drawRoundRect(3, btnY, arrowW, btnH, 6, border);
+    {
+        int cx = 3 + arrowW / 2;
+        int cy = btnY + btnH / 2;
+        tft.fillTriangle(cx, cy - 6, cx - 7, cy + 5, cx + 7, cy + 5, color);
+    }
+
+    // [ < Back ] button
+    tft.drawRoundRect(midX0, btnY, midW, btnH, 6, border);
+    tft.setTextColor(color, bg);
+    tft.setTextSize(midW >= 80 ? FM : FP);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("< Back", midX0 + midW / 2, btnY + btnH / 2);
+
+    // [ Home ] button
+    tft.drawRoundRect(midX1, btnY, midW, btnH, 6, border);
+    tft.drawString("Home", midX1 + midW / 2, btnY + btnH / 2);
+
+    // [ ▼ ] Down button
+    tft.drawRoundRect(rightX, btnY, arrowW, btnH, 6, border);
+    {
+        int cx = rightX + arrowW / 2;
+        int cy = btnY + btnH / 2;
+        tft.fillTriangle(cx, cy + 6, cx - 7, cy - 5, cx + 7, cy - 5, color);
+    }
+
+    tft.setTextDatum(oldDatum);
     tft.setTextSize(FM);
-    tft.drawCentreString("PREV", tftWidth / 6, tftHeight + 4, 1);
-    tft.drawCentreString("SEL", tftWidth / 2, tftHeight + 4, 1);
-    tft.drawCentreString("NEXT", 5 * tftWidth / 6, tftHeight + 4, 1);
+#else
+    (void)color;
+#endif
 }
 /***************************************************************************************
-** Function name: TouchFooter
-** Description:   Draw touch screen footer
+** Function name: MegaFooter
+** Description:   Use the unified 4-button touch navigation bar everywhere
 ***************************************************************************************/
-void MegaFooter(uint16_t color) {
-    tft.drawRoundRect(5, tftHeight + 2, tftWidth - 10, 43, 5, color);
-    tft.setTextColor(color);
-    tft.setTextSize(FM);
-    tft.drawCentreString("Exit", tftWidth / 6, tftHeight + 4, 1);
-    tft.drawCentreString("UP", tftWidth / 2, tftHeight + 4, 1);
-    tft.drawCentreString("DOWN", 5 * tftWidth / 6, tftHeight + 4, 1);
+void MegaFooter(uint16_t color) { TouchFooter(color); }
+
+#if defined(HAS_TOUCH) && !UI_COMPACT
+struct DirectTouchGuard {
+    bool prev;
+    DirectTouchGuard() : prev(directTouchMenuActive) { directTouchMenuActive = true; }
+    ~DirectTouchGuard() { directTouchMenuActive = prev; }
+};
+
+struct TouchListLayout {
+    int visible;
+    int first;
+    int listTop;
+    int rowH;
+    int rowGap;
+    int rowPitch;
+};
+
+static TouchListLayout getTouchListLayout(uint8_t menuType, int total, int index) {
+    TouchListLayout l;
+    const int maxRows = 4;
+    l.visible = total < maxRows ? total : maxRows;
+    if (l.visible < 1) l.visible = 1;
+    l.first = 0;
+    if (total > l.visible) {
+        l.first = index - l.visible / 2;
+        if (l.first < 0) l.first = 0;
+        if (l.first + l.visible > total) l.first = total - l.visible;
+    }
+    const int topStart = (menuType == MENU_TYPE_SUBMENU) ? (STATUS_BAR_HEIGHT + 16) : (STATUS_BAR_HEIGHT + 2);
+    const int availH = tftHeight - topStart - 4;
+    l.listTop = topStart;
+    l.rowGap = 4;
+    l.rowH = (availH - (maxRows - 1) * l.rowGap) / maxRows;
+    if (l.rowH < 24) l.rowH = 24;
+    if (l.rowH > 38) l.rowH = 38;
+    l.rowPitch = l.rowH + l.rowGap;
+    return l;
 }
+
+static Opt_Coord drawTouchList(
+    uint8_t menuType, int index, std::vector<Option> &options, const char *title,
+    uint16_t fgcolor, uint16_t selcolor, uint16_t bgcolor
+) {
+    Opt_Coord coord;
+    const int total = static_cast<int>(options.size());
+    TouchListLayout l = getTouchListLayout(menuType, total, index);
+    uint8_t oldDatum = tft.getTextDatum();
+
+    if (menuType == MENU_TYPE_SUBMENU) {
+        drawStatusBar();
+        tft.fillRect(6, STATUS_BAR_HEIGHT - 2, tftWidth - 12, 16, bgcolor);
+        tft.setTextSize(FP);
+        tft.setTextDatum(TL_DATUM);
+        tft.setTextColor(fgcolor, bgcolor);
+        String header = (title && title[0]) ? String(title) : String("");
+        tft.drawString(header.substring(0, (tftWidth - 76) / LW), 10, STATUS_BAR_HEIGHT + 2);
+        String counter = String(index + 1) + "/" + String(total);
+        tft.setTextDatum(TR_DATUM);
+        tft.drawString(counter, tftWidth - 10, STATUS_BAR_HEIGHT + 2);
+    }
+
+    const int cardX = 8;
+    const int cardW = tftWidth - 18;
+    tft.fillRect(cardX - 2, l.listTop - 2, tftWidth - cardX + 2, tftHeight - l.listTop + 2, bgcolor);
+
+    const int textSize = FM;
+    const int maxChars = (cardW - 20) / (LW * textSize);
+    tft.setTextSize(textSize);
+    tft.setTextDatum(ML_DATUM);
+
+    for (int r = 0; r < l.visible && (l.first + r) < total; ++r) {
+        const int item = l.first + r;
+        const int rowY = l.listTop + r * l.rowPitch;
+        const bool focused = (item == index);
+        const bool selected = options[item].selected;
+        const bool enabled = options[item].enabled;
+
+        uint16_t fill = focused ? fgcolor : bgcolor;
+        uint16_t border = focused ? fgcolor : (selected ? selcolor : getColorVariation(fgcolor, 18, 0));
+        uint16_t textColor = focused ? bgcolor : (!enabled ? TFT_DARKGREY : (selected ? selcolor : fgcolor));
+
+        tft.fillRoundRect(cardX, rowY, cardW, l.rowH, 6, fill);
+        tft.drawRoundRect(cardX, rowY, cardW, l.rowH, 6, border);
+
+        String label = selected ? ("* " + options[item].label) : options[item].label;
+        if (static_cast<int>(label.length()) > maxChars && !focused) {
+            label = label.substring(0, maxChars > 2 ? maxChars - 2 : maxChars) + "..";
+        }
+        String shown = label.substring(0, maxChars);
+        tft.setTextColor(textColor, fill);
+        tft.drawString(shown, cardX + 10, rowY + l.rowH / 2);
+
+        if (focused) {
+            coord.x = cardX + 10;
+            coord.y = rowY + (l.rowH - LH * textSize) / 2;
+            coord.size = maxChars;
+            coord.fgcolor = textColor;
+            coord.bgcolor = fill;
+        }
+    }
+
+    if (total > l.visible) {
+        const int trackX = tftWidth - 6;
+        const int trackH = l.visible * l.rowPitch - l.rowGap;
+        int thumbH = (trackH * l.visible) / total;
+        if (thumbH < 12) thumbH = 12;
+        const int thumbY = l.listTop + (l.first * (trackH - thumbH)) / (total - l.visible);
+        tft.fillRect(trackX, l.listTop, 4, trackH, getColorVariation(bgcolor, 16, 1));
+        tft.fillRoundRect(trackX, thumbY, 4, thumbH, 2, fgcolor);
+    }
+
+    tft.setTextDatum(oldDatum);
+    TouchFooter();
+    return coord;
+}
+
+static int touchListHitRow(uint8_t menuType, int total, int index, int tx, int ty) {
+    if (tx < 4 || tx > tftWidth - 8 || ty >= tftHeight) return -1;
+    TouchListLayout l = getTouchListLayout(menuType, total, index);
+    for (int r = 0; r < l.visible && (l.first + r) < total; ++r) {
+        int y0 = l.listTop + r * l.rowPitch;
+        if (ty >= y0 && ty <= y0 + l.rowH) return l.first + r;
+    }
+    return -1;
+}
+#endif
 
 /***************************************************************************************
 ** Function name: resetTftDisplay
@@ -389,12 +552,55 @@ int8_t displayMessage(
     }
 #endif
 
+#if defined(HAS_TOUCH) && !UI_COMPACT
+    DirectTouchGuard touchGuard;
+    int8_t cancelIndex = -1;
+    {
+        const char *labels[] = {leftButton, centerButton, rightButton};
+        int8_t buttonIndex = 0;
+        for (const char *label : labels) {
+            if (!label) continue;
+            if (totalButtons == 1 || String(label).equalsIgnoreCase("Cancel")) cancelIndex = buttonIndex;
+            buttonIndex++;
+        }
+    }
+#endif
+
     while (true) {
 #if UI_COMPACT
         if (cancelIndex >= 0 && check(EscPress)) {
             selected = cancelIndex;
             if (cancelled) *cancelled = true;
             break;
+        }
+#elif defined(HAS_TOUCH)
+        if (returnToMenu) {
+            selected = (cancelIndex >= 0) ? cancelIndex : -1;
+            if (cancelled) *cancelled = true;
+            break;
+        }
+        if (touchPoint.pressed && touchPoint.y >= buttonY - 8 && touchPoint.y <= buttonY + buttonHeight + 8) {
+            int tx = touchPoint.x;
+            int8_t hitBtn = -1;
+            int8_t idx = 0;
+            if (leftButton) {
+                if (tx >= buttonX0 - 4 && tx <= buttonX0 + buttonWidth + 4) hitBtn = idx;
+                idx++;
+            }
+            if (hitBtn < 0 && centerButton) {
+                if (tx >= buttonX1 - 4 && tx <= buttonX1 + buttonWidth + 4) hitBtn = idx;
+                idx++;
+            }
+            if (hitBtn < 0 && rightButton) {
+                if (tx >= buttonX2 - 4 && tx <= buttonX2 + buttonWidth + 4) hitBtn = idx;
+                idx++;
+            }
+            touchPoint.Clear();
+            AnyKeyPress = false;
+            if (hitBtn >= 0) {
+                selected = hitBtn;
+                break;
+            }
         }
 #endif
         if (check(PrevPress) || check(EscPress)) {
@@ -703,7 +909,10 @@ int loopOptions(
     int devModeCounter = 0;
     static unsigned long _clock_bat_timer = millis();
     if (options.size() > MAX_MENU_SIZE) { menuSize = MAX_MENU_SIZE; }
-#if UI_COMPACT
+#if defined(HAS_TOUCH) && !UI_COMPACT
+    DirectTouchGuard touchGuard;
+    // Note: keep outer screen clear instead of erasing the old 80% centered popup box.
+#elif UI_COMPACT
     if (index > 0) tft.fillRoundRect(CMENU_X, CMENU_Y, CMENU_W, CMENU_H(menuSize), 5, bruceConfig.bgColor);
 #else
     if (index > 0)
@@ -728,6 +937,11 @@ int loopOptions(
 #endif
     drawMainBorder();
     while (1) {
+        // Unwind nested menus straight back to Main Menu when Home is pressed.
+        if (returnToMenu && menuType != MENU_TYPE_MAIN) {
+            index = -1;
+            break;
+        }
         // Check for shutdown before drawing menu to avoid drawing a black bar on the screen
         if (exit) break;
 #if UI_COMPACT
@@ -777,6 +991,11 @@ int loopOptions(
                     drawStatusBarCompact(subText);
                     coord = drawCompactList(index, options);
                     compactFrameEnd();
+#elif defined(HAS_TOUCH)
+                    coord = drawTouchList(
+                        MENU_TYPE_SUBMENU, index, options, subText,
+                        bruceConfig.priColor, bruceConfig.secColor, bruceConfig.bgColor
+                    );
 #else
                     drawSubmenu(index, options, subText);
 #endif
@@ -803,6 +1022,9 @@ int loopOptions(
 
 #if UI_COMPACT
         if (compactUsesList && (menuType == MENU_TYPE_REGULAR || menuType == MENU_TYPE_SUBMENU)) {
+#elif defined(HAS_TOUCH)
+        if (menuType == MENU_TYPE_REGULAR || menuType == MENU_TYPE_SUBMENU) {
+            tft.setTextSize(FM);
 #else
         if (menuType == MENU_TYPE_REGULAR) {
 #endif
@@ -909,12 +1131,50 @@ int loopOptions(
         }
         vTaskDelay(10 / portTICK_PERIOD_MS);
 
+#if defined(HAS_TOUCH) && !UI_COMPACT
+        if (touchPoint.pressed && touchPoint.y < tftHeight && (millis() - menuOpenTs > 220)) {
+            int tx = touchPoint.x;
+            int ty = touchPoint.y;
+            int hit = -1;
+            if (menuType == MENU_TYPE_MAIN) {
+                hit = mainMenuHitTile(tx, ty, static_cast<int>(options.size()));
+            } else {
+                hit = touchListHitRow(menuType, static_cast<int>(options.size()), index, tx, ty);
+            }
+            touchPoint.Clear();
+            AnyKeyPress = false;
+            SelPress = false;
+            EscPress = false;
+            PrevPress = false;
+            NextPress = false;
+            UpPress = false;
+            DownPress = false;
+            if (hit >= 0 && hit < static_cast<int>(options.size()) && options[hit].enabled) {
+                index = hit;
+                for (auto &opt : options) opt.hovered = false;
+                options[index].hovered = true;
+                if (menuType == MENU_TYPE_MAIN && options[index].hover) {
+                    options[index].hover(options[index].hoverPointer, true);
+                } else {
+                    drawTouchList(
+                        menuType, index, options, subText,
+                        bruceConfig.priColor, bruceConfig.secColor, bruceConfig.bgColor
+                    );
+                }
+                delay(35);
+                Serial.println("Selected: " + String(options[hit].label));
+                directTouchMenuActive = false;
+                options[hit].operation();
+                break;
+            }
+        }
+#endif
         /* Select and run function
         forceMenuOption is set by a SerialCommand to force a selection within the menu
         */
         // Prevent immediate selection if the SEL button was already being held when the menu opened.
         // Allow a short grace period for the user to release the button first.
-        static const unsigned long MENU_SELECT_IGNORE_MS = 600; // ms to ignore SEL after menu opens
+        static const unsigned long MENU_SELECT_IGNORE_MS = 250; // ms to ignore SEL after menu opens
 
         if (forceMenuOption >= 0 || (millis() - menuOpenTs > MENU_SELECT_IGNORE_MS && check(SelPress))) {
             uint16_t chosen = index;
@@ -925,6 +1185,9 @@ int loopOptions(
             }
             if (chosen >= options.size() || !options[chosen].enabled) continue;
             Serial.println("Selected: " + String(options[chosen].label));
+#if defined(HAS_TOUCH) && !UI_COMPACT
+            directTouchMenuActive = false;
+#endif
             options[chosen].operation();
             break;
         }
@@ -1038,6 +1301,8 @@ Opt_Coord drawOptions(
 
 #if UI_COMPACT
     coord = drawCompactList(index, options);
+#elif defined(HAS_TOUCH)
+    coord = drawTouchList(MENU_TYPE_REGULAR, index, options, "", fgcolor, selcolor, bgcolor);
 #else
     int32_t optionsTopY = tftHeight / 2 - menuSize * (FM * 8 + 4) / 2 - 5;
     tft.drawPixel(0, 0, bruceConfig.bgColor);
@@ -1353,6 +1618,11 @@ void drawIconGrid(int index, int total, const String &label, IconGridCellFn draw
 void drawSubmenu(int index, std::vector<Option> &options, const char *title) {
 #if UI_COMPACT
     drawSubmenuCompact(index, options, title);
+#elif defined(HAS_TOUCH)
+    drawTouchList(
+        MENU_TYPE_SUBMENU, index, options, title,
+        bruceConfig.priColor, bruceConfig.secColor, bruceConfig.bgColor
+    );
 #else
     drawStatusBar();
     int menuSize = options.size();

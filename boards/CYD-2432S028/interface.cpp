@@ -58,6 +58,7 @@ void _setup_gpio() {
 #endif
 #endif
 
+    pinMode(0, INPUT_PULLUP); // Onboard BOOT button: short=Back, long=Home
     bruceConfig.colorInverted = 0;
 }
 
@@ -125,6 +126,35 @@ void _setBrightness(uint8_t brightval) {
 ** Handles the variables PrevPress, NextPress, SelPress, AnyKeyPress and EscPress
 **********************************************************************/
 void InputHandler(void) {
+    // Hardware BOOT button (GPIO 0): short press = Back, long press (>=600ms) = Home
+    static bool bootWasPressed = false;
+    static bool bootLongFired = false;
+    static unsigned long bootPressTs = 0;
+    const bool bootDown = (digitalRead(0) == LOW);
+    const unsigned long nowMs = millis();
+    if (bootDown && !bootWasPressed) {
+        bootWasPressed = true;
+        bootLongFired = false;
+        bootPressTs = nowMs;
+    } else if (bootDown && bootWasPressed && !bootLongFired && (nowMs - bootPressTs >= 600)) {
+        bootLongFired = true;
+        if (!wakeUpScreen()) {
+            returnToMenu = true;
+            EscPress = true;
+            AnyKeyPress = true;
+        }
+    } else if (!bootDown && bootWasPressed) {
+        const unsigned long heldMs = nowMs - bootPressTs;
+        bootWasPressed = false;
+        if (!bootLongFired && heldMs >= 30) {
+            if (!wakeUpScreen()) {
+                EscPress = true;
+                AnyKeyPress = true;
+            }
+        }
+        bootLongFired = false;
+    }
+
     static long d_tmp = 0;
     if (millis() - d_tmp > 200 || LongPress) {
         // I know R3CK.. I Should NOT nest if statements..
@@ -199,7 +229,7 @@ void InputHandler(void) {
 #if !defined(TOUCH_GT911_I2C)
             // Serial.printf("\nRAW: Touch Pressed on x=%d, y=%d",t.x, t.y);
             if (bruceConfigPins.rotation == 3) {
-                t.y = (tftHeight + 20) - t.y;
+                t.y = (tftHeight + TOUCH_FOOTER_H) - t.y;
                 t.x = tftWidth - t.x;
             }
             if (bruceConfigPins.rotation == 0) {
@@ -210,7 +240,7 @@ void InputHandler(void) {
             if (bruceConfigPins.rotation == 2) {
                 int tmp = t.x;
                 t.x = t.y;
-                t.y = (tftHeight + 20) - tmp;
+                t.y = (tftHeight + TOUCH_FOOTER_H) - tmp;
             }
 #endif
             // Serial.printf("\nROT: Touch Pressed on x=%d, y=%d\n", t.x, t.y);

@@ -91,8 +91,15 @@ extern bool sdcardMounted; // inform if SD Cardis active or not
 extern bool wifiConnected; // inform if wifi is active or not
 extern bool isWebUIActive; // inform if WebUI is active or not
 
+#ifdef HAS_TOUCH
+#define TOUCH_FOOTER_H 38
+#else
+#define TOUCH_FOOTER_H 0
+#endif
+
 extern volatile int tftWidth;
 extern volatile int tftHeight;
+extern volatile bool directTouchMenuActive;
 
 extern String wifiIP;
 

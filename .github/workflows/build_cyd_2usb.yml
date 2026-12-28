@@ -1,0 +1,82 @@
+name: Build CYD-2USB Touch UI
+
+on:
+  push:
+    branches:
+      - cyd-touch-ui
+  workflow_dispatch:
+
+jobs:
+  build_cyd_2usb:
+    name: Build CYD-2USB
+    runs-on: ubuntu-latest
+    env:
+      SELECTED_ENV: CYD-2USB
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements*.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-${{ hashFiles('**/requirements*.txt') }}
+            ${{ runner.os }}-pip-
+
+      - name: Cache PlatformIO Framework
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-platformio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-platformio-${{ hashFiles('platformio.ini') }}
+            ${{ runner.os }}-platformio-
+
+      - name: PIO libraries cache
+        uses: actions/cache@v4
+        with:
+          path: .pio/libdeps
+          key: ${{ runner.os }}-pio-${{ env.SELECTED_ENV }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-${{ env.SELECTED_ENV }}-${{ hashFiles('platformio.ini') }}
+            ${{ runner.os }}-pio-${{ env.SELECTED_ENV }}-
+
+      - name: Install dependencies
+        run: |
+          pip install requests esptool intelhex platformio
+
+      - name: Prepare PlatformIO file (Bruce version logic)
+        run: |
+          version="${GITHUB_SHA::7}"
+          sed -i "s/-DBRUCE_VERSION=/-DBRUCE_VERSION='\"$version\"' ; /g" ./platformio.ini
+          sed -i "s/-DGIT_COMMIT_HASH='\"Homebrew\"'/!echo '-DGIT_COMMIT_HASH=\\\\\"'\$(git describe --always --dirty)'\\\\\"'/g" ./platformio.ini
+
+      - name: Compile CYD-2USB
+        run: |
+          set -o pipefail
+          platformio run -e "${{ env.SELECTED_ENV }}" | tee "build-${{ env.SELECTED_ENV }}.log"
+
+      - name: Normalize merged bin name
+        run: |
+          target="Bruce-${{ env.SELECTED_ENV }}.bin"
+          if [[ ! -f "$target" ]]; then
+            src=$(ls Bruce-*.bin | head -n1)
+            cp "$src" "$target"
+          fi
+          ls -lh "$target"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bruce-CYD-2USB
+          path: Bruce-CYD-2USB.bin
+          retention-days: 7
+          if-no-files-found: error

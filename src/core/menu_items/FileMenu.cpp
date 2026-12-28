@@ -7,8 +7,52 @@
 #include "core/connect/file_sharing.h"
 #include "core/connect/serial_commands.h"
 
+static void showUsbSdCopyScreen() {
+    bool sdReady = setupSdCard();
+    drawMainBorderWithTitle("USB SD COPY", true);
+    uint8_t oldDatum = tft.getTextDatum();
+    tft.setTextDatum(TC_DATUM);
+    tft.setTextSize(FM);
+    int cx = tftWidth / 2;
+
+    if (sdReady) {
+        uint64_t totalMB = SD.totalBytes() / (1024ULL * 1024ULL);
+        uint64_t usedMB = SD.usedBytes() / (1024ULL * 1024ULL);
+        tft.setTextColor(TFT_GREEN, bruceConfig.bgColor);
+        tft.drawString("SD Card: READY", cx, 62);
+        tft.setTextSize(FP);
+        tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+        String space = String((unsigned long)usedMB) + " / " + String((unsigned long)totalMB) + " MB used";
+        tft.drawString(space, cx, 84);
+    } else {
+        tft.setTextColor(TFT_YELLOW, bruceConfig.bgColor);
+        tft.drawString("SD Card: Not Found", cx, 62);
+        tft.setTextSize(FP);
+        tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+        tft.drawString("LittleFS is ready over USB", cx, 84);
+    }
+
+    tft.setTextSize(FP);
+    tft.setTextColor(bruceConfig.secColor, bruceConfig.bgColor);
+    tft.drawString("1. Connect USB cable to PC", cx, 114);
+    tft.drawString("2. Open usb_sd_manager.html", cx, 130);
+    tft.drawString("   or run usb_sd_copy.py", cx, 144);
+    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    tft.drawString("Baud: 115200 | Back/Home to exit", cx, 170);
+    tft.setTextDatum(oldDatum);
+#if defined(HAS_TOUCH)
+    TouchFooter();
+#endif
+
+    // Keep screen active while background Serial CLI handles usb_list / usb_get
+    while (!check(EscPress) && !returnToMenu) {
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+}
+
 void FileMenu::optionsMenu() {
     options.clear();
+    options.push_back({"USB SD Copy", [=]() { showUsbSdCopyScreen(); }});
     if (setupSdCard()) options.push_back({"SD Card", [=]() { loopSD(SD); }});
     options.push_back({"LittleFS", [=]() { loopSD(LittleFS); }});
     options.push_back({"WebUI", loopOptionsWebUi});

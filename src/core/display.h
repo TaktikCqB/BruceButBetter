@@ -257,6 +257,11 @@ void TouchFooter(uint16_t color = bruceConfig.priColor);
 
 void MegaFooter(uint16_t color = bruceConfig.priColor);
 
+#if defined(HAS_TOUCH) && !UI_COMPACT
+int mainMenuHitTile(int tx, int ty, int total);
+void drawTouchMainMenu(int selectedIndex, const std::vector<Option> &items);
+#endif
+
 #if !defined(LITE_VERSION)
 #define bruce_small_width 60
 #define bruce_small_height 34

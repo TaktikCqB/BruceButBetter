@@ -852,6 +852,13 @@ String generalKeyboard(
             check(AnyKeyPress);
 #endif
             if (touchPoint.pressed) {
+                // Allow the bottom touch bar's Back / Home buttons to exit the keyboard cleanly.
+                if (touchPoint.y >= tftHeight && EscPress) {
+                    current_text = "\x1B";
+                    touchPoint.Clear();
+                    EscPress = false;
+                    break;
+                }
                 // If using touchscreen and buttons_strings, reset the navigation states to avoid inconsistent
                 // behavior, and reset the navigation coords to the OK button.
                 SelPress = false;

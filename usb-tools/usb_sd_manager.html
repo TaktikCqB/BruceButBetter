@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bruce CYD — USB SD Manager</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181b24;
+      --border: #2a3040;
+      --accent: #7c5cff;
+      --accent-hover: #9175ff;
+      --text: #e6e9f2;
+      --muted: #8b93a7;
+      --ok: #2ecc71;
+      --err: #ff5c6c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .sub { color: var(--muted); font-size: 14px; margin-bottom: 18px; }
+    .bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; margin-bottom: 14px;
+    }
+    button, select {
+      background: #232836; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 14px; font-size: 14px; cursor: pointer;
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .status { margin-left: auto; font-size: 13px; color: var(--muted); }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--err); }
+    .crumb {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 13px; color: var(--muted);
+      padding: 6px 4px;
+    }
+    table {
+      width: 100%; border-collapse: collapse;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; overflow: hidden;
+    }
+    th, td {
+      text-align: left; padding: 10px 14px;
+      border-bottom: 1px solid var(--border); font-size: 14px;
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    tr:last-child td { border-bottom: none; }
+    tr.dir { cursor: pointer; }
+    tr.dir:hover td { background: rgba(124, 92, 255, 0.08); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .progress-wrap {
+      margin-top: 12px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; display: none;
+    }
+    .progress-bar { height: 8px; background: #262b38; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+    .progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.1s; }
+    .log {
+      margin-top: 14px; background: #0a0c10; border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; font-family: ui-monospace, monospace;
+      font-size: 12px; color: #b5bdd0; max-height: 160px; overflow-y: auto; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Bruce CYD — USB SD Manager</h1>
+    <div class="sub">Копіювання файлів із SD-карти / LittleFS через USB (WebSerial, 115200 бод, перевірка CRC32). Відкривайте в Chrome або Edge.</div>
+
+    <div class="bar">
+      <button id="btnConnect" class="primary">Підключити USB</button>
+      <button id="btnDisconnect" disabled>Відключити</button>
+      <select id="fsSelect" disabled>
+        <option value="sd">SD Card</option>
+        <option value="littlefs">LittleFS</option>
+      </select>
+      <button id="btnRefresh" disabled>Оновити</button>
+      <button id="btnUp" disabled>⬆ Назад</button>
+      <button id="btnDownloadAll" disabled>Скачати всі файли тут</button>
+      <span id="status" class="status">Не підключено</span>
+    </div>
+
+    <div class="crumb">Шлях: <span id="pathLabel" class="mono">/</span></div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Назва</th>
+          <th style="width: 120px;">Тип</th>
+          <th style="width: 120px;">Розмір</th>
+          <th style="width: 130px;">Дія</th>
+        </tr>
+      </thead>
+      <tbody id="fileRows">
+        <tr><td colspan="4" style="color: var(--muted);">Підключіть плату через USB (COM15) та натисніть «Підключити USB».</td></tr>
+      </tbody>
+    </table>
+
+    <div id="progressWrap" class="progress-wrap">
+      <div id="progressLabel">Завантаження...</div>
+      <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+    </div>
+
+    <div id="log" class="log"></div>
+  </div>
+
+<script>
+(() => {
+  const el = id => document.getElementById(id);
+  let port = null;
+  let reader = null;
+  let writer = null;
+  let readBuf = "";
+  let lineQueue = [];
+  let lineResolvers = [];
+  let reading = false;
+  let currentPath = "/";
+  let currentEntries = [];
+  let busy = false;
+
+  const CRC32_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32Hex(bytes) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    return ((crc ^ 0xFFFFFFFF) >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  }
+
+  function log(msg) {
+    const box = el("log");
+    const ts = new Date().toLocaleTimeString();
+    box.textContent += `[${ts}] ${msg}\n`;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setStatus(text, cls = "") {
+    const s = el("status");
+    s.textContent = text;
+    s.className = "status " + cls;
+  }
+
+  function setConnectedUI(connected) {
+    el("btnConnect").disabled = connected;
+    el("btnDisconnect").disabled = !connected;
+    el("fsSelect").disabled = !connected;
+    el("btnRefresh").disabled = !connected;
+    el("btnUp").disabled = !connected || currentPath === "/";
+    el("btnDownloadAll").disabled = !connected || !currentEntries.some(e => e.type === "F");
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+  }
+
+  function pushLine(line) {
+    if (lineResolvers.length > 0) {
+      const r = lineResolvers.shift();
+      r(line);
+    } else {
+      lineQueue.push(line);
+    }
+  }
+
+  function readLine(timeoutMs = 15000) {
+    if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift());
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = lineResolvers.indexOf(onLine);
+        if (idx >= 0) lineResolvers.splice(idx, 1);
+        reject(new Error("Таймаут очікування відповіді від ESP32"));
+      }, timeoutMs);
+      function onLine(line) {
+        clearTimeout(timer);
+        resolve(line);
+      }
+      lineResolvers.push(onLine);
+    });
+  }
+
+  async function readLoop() {
+    const dec = new TextDecoder();
+    reading = true;
+    try {
+      while (reading && port && port.readable) {
+        reader = port.readable.getReader();
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            readBuf += dec.decode(value, { stream: true });
+            let nl;
+            while ((nl = readBuf.indexOf("\n")) >= 0) {
+              const line = readBuf.slice(0, nl).replace(/\r$/, "");
+              readBuf = readBuf.slice(nl + 1);
+              pushLine(line);
+            }
+          }
+        } finally {
+          reader.releaseLock();
+          reader = null;
+        }
+      }
+    } catch (e) {
+      if (reading) log("Помилка читання: " + e.message);
+    }
+  }
+
+  async function sendCmd(cmd) {
+    lineQueue.length = 0;
+    const enc = new TextEncoder();
+    await writer.write(enc.encode(cmd + "\n"));
+  }
+
+  async function connect() {
+    if (!("serial" in navigator)) {
+      alert("Ваш браузер не підтримує WebSerial API. Використовуйте Chrome або Edge на ПК.");
+      return;
+    }
+    try {
+      port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      writer = port.writable.getWriter();
+      readLoop();
+      setStatus("Підключено", "ok");
+      log("Порт відкрито (115200 бод).");
+      currentPath = "/";
+      setConnectedUI(true);
+      await listDir("/");
+    } catch (e) {
+      setStatus("Помилка", "err");
+      log("Не вдалося підключитися: " + e.message);
+    }
+  }
+
+  async function disconnect() {
+    reading = false;
+    try { if (reader) await reader.cancel(); } catch {}
+    try { if (writer) { writer.releaseLock(); writer = null; } } catch {}
+    try { if (port) { await port.close(); port = null; } } catch {}
+    setStatus("Відключено");
+    setConnectedUI(false);
+    log("Відключено.");
+  }
+
+  async function listDir(path) {
+    if (busy || !port) return;
+    busy = true;
+    const fs = el("fsSelect").value;
+    currentPath = path || "/";
+    el("pathLabel").textContent = currentPath;
+    setStatus("Читання списку...");
+    try {
+      await sendCmd(`storage usb_list ${fs} "${currentPath}"`);
+      let line;
+      do {
+        line = await readLine(10000);
+      } while (line !== "<<<USB_LIST_BEGIN>>>");
+
+      const entries = [];
+      while (true) {
+        line = await readLine(10000);
+        if (line === "<<<USB_LIST_END>>>") break;
+        if (line.startsWith("ERR\t")) {
+          const code = line.slice(4);
+          throw new Error(code === "NO_SD" ? "SD-карта не знайдена або не вставлена" : code);
+        }
+        const parts = line.split("\t");
+        if (parts.length >= 3) {
+          entries.push({ type: parts[0], path: parts[1], size: Number(parts[2]) || 0 });
+        }
+      }
+      entries.sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : (a.type === "D" ? -1 : 1)));
+      currentEntries = entries;
+      renderRows();
+      setStatus(`Готово (${entries.length} ел.)`, "ok");
+    } catch (e) {
+      currentEntries = [];
+      el("fileRows").innerHTML = `<tr><td colspan="4" style="color: var(--err);">Помилка: ${e.message}</td></tr>`;
+      setStatus("Помилка", "err");
+      log("Помилка list: " + e.message);
+    } finally {
+      busy = false;
+      setConnectedUI(!!port);
+    }
+  }
+
+  function renderRows() {
+    const tb = el("fileRows");
+    tb.innerHTML = "";
+    if (currentEntries.length === 0) {
+      tb.innerHTML = `<tr><td colspan="4" style="color: var(--muted);">Папка порожня.</td></tr>`;
+      return;
+    }
+    for (const item of currentEntries) {
+      const tr = document.createElement("tr");
+      const name = item.path.split("/").pop() || item.path;
+      if (item.type === "D") {
+        tr.className = "dir";
+        tr.innerHTML = `<td class="mono">📁 ${name}</td><td>Папка</td><td>—</td><td><button>Відкрити</button></td>`;
+        tr.onclick = () => listDir(item.path);
+      } else {
+        tr.innerHTML = `<td class="mono">📄 ${name}</td><td>Файл</td><td class="mono">${formatSize(item.size)}</td><td><button class="primary">Скачати</button></td>`;
+        tr.querySelector("button").onclick = () => downloadFile(item.path, name);
+      }
+      tb.appendChild(tr);
+    }
+  }
+
+  function decodeBase64Chunks(b64Lines, expectedSize) {
+    const fullB64 = b64Lines.join("");
+    const binStr = atob(fullB64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    if (bytes.length !== expectedSize) {
+      throw new Error(`Невідповідність розміру: отримано ${bytes.length}, очікувано ${expectedSize}`);
+    }
+    return bytes;
+  }
+
+  async function downloadFile(remotePath, saveName) {
+    if (busy || !port) return;
+    busy = true;
+    const fs = el("fsSelect").value;
+    el("progressWrap").style.display = "block";
+    el("progressLabel").textContent = `Скачування ${saveName}...`;
+    el("progressFill").style.width = "0%";
+    setStatus(`Скачування ${saveName}...`);
+    try {
+      await sendCmd(`storage usb_get ${fs} "${remotePath}"`);
+      let line;
+      while (true) {
+        line = await readLine(15000);
+        if (line.startsWith("<<<USB_FILE_ERR>>>")) throw new Error(line);
+        if (line.startsWith("<<<USB_FILE_BEGIN>>>")) break;
+      }
+      const meta = line.split(" ");
+      const expectedSize = Number(meta[1]) || 0;
+      const expectedCrc = (meta[2] || "").trim().toUpperCase();
+      const b64Lines = [];
+      let estBytes = 0;
+
+      while (true) {
+        line = await readLine(30000);
+        if (line === "<<<USB_FILE_END>>>") break;
+        if (line.length === 0) continue;
+        b64Lines.push(line);
+        estBytes += Math.floor((line.length * 3) / 4);
+        if (expectedSize > 0) {
+          const pct = Math.min(100, Math.round((estBytes / expectedSize) * 100));
+          el("progressFill").style.width = pct + "%";
+          el("progressLabel").textContent = `Скачування ${saveName}: ${pct}% (${formatSize(Math.min(estBytes, expectedSize))} / ${formatSize(expectedSize)})`;
+        }
+      }
+
+      const bytes = decodeBase64Chunks(b64Lines, expectedSize);
+      const actualCrc = crc32Hex(bytes);
+      if (expectedCrc && expectedCrc !== "00000000" && actualCrc !== expectedCrc) {
+        throw new Error(`Помилка CRC32: ${actualCrc} != ${expectedCrc}`);
+      }
+
+      const blob = new Blob([bytes], { type: "application/octet-stream" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = saveName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      el("progressFill").style.width = "100%";
+      el("progressLabel").textContent = `Готово: ${saveName} (${formatSize(bytes.length)}, CRC OK)`;
+      log(`OK: ${remotePath} (${bytes.length} B, CRC=${actualCrc})`);
+      setStatus("Файл збережено", "ok");
+    } catch (e) {
+      setStatus("Помилка", "err");
+      log(`FAIL ${remotePath}: ${e.message}`);
+    } finally {
+      busy = false;
+      setConnectedUI(!!port);
+    }
+  }
+
+  async function downloadAll() {
+    const files = currentEntries.filter(e => e.type === "F");
+    for (const f of files) {
+      const name = f.path.split("/").pop() || "file.bin";
+      await downloadFile(f.path, name);
+      await new Promise(r => setTimeout(r, 250));
+    }
+  }
+
+  el("btnConnect").onclick = connect;
+  el("btnDisconnect").onclick = disconnect;
+  el("btnRefresh").onclick = () => listDir(currentPath);
+  el("fsSelect").onchange = () => listDir("/");
+  el("btnUp").onclick = () => {
+    if (currentPath === "/") return;
+    const parts = currentPath.split("/").filter(Boolean);
+    parts.pop();
+    listDir("/" + parts.join("/"));
+  };
+  el("btnDownloadAll").onclick = downloadAll;
+})();
+</script>
+</body>
+</html>

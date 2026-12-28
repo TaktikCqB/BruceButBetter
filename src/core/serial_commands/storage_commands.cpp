@@ -922,6 +922,172 @@ void createRmdirCommand(SimpleCLI *cli) {
     cmd.addPosArg("filepath");
 }
 
+static const char B64_TABLE[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static size_t usbBase64Encode(const uint8_t *in, size_t len, char *out) {
+    size_t i = 0, o = 0;
+    while (i + 2 < len) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+        out[o++] = B64_TABLE[(v >> 18) & 0x3F];
+        out[o++] = B64_TABLE[(v >> 12) & 0x3F];
+        out[o++] = B64_TABLE[(v >> 6) & 0x3F];
+        out[o++] = B64_TABLE[v & 0x3F];
+        i += 3;
+    }
+    if (i < len) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        if (i + 1 < len) v |= (uint32_t)in[i + 1] << 8;
+        out[o++] = B64_TABLE[(v >> 18) & 0x3F];
+        out[o++] = B64_TABLE[(v >> 12) & 0x3F];
+        out[o++] = (i + 1 < len) ? B64_TABLE[(v >> 6) & 0x3F] : '=';
+        out[o++] = '=';
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static FS *usbSelectFs(const String &fsType, bool &ok) {
+    ok = false;
+    String t = fsType;
+    t.trim();
+    t.toLowerCase();
+    if (t == "littlefs" || t == "lfs") {
+        ok = true;
+        return &LittleFS;
+    }
+    if (setupSdCard()) {
+        ok = true;
+        return &SD;
+    }
+    return nullptr;
+}
+
+uint32_t usbListCallback(cmd *c) {
+    Command cmd(c);
+    String fsType = cmd.getArgument("fs_type").getValue();
+    String filepath = cmd.getArgument("filepath").getValue();
+    filepath.trim();
+    if (filepath.length() == 0) filepath = "/";
+    if (!filepath.startsWith("/")) filepath = "/" + filepath;
+
+    serialDevice->println("<<<USB_LIST_BEGIN>>>");
+    bool ok = false;
+    FS *fs = usbSelectFs(fsType, ok);
+    if (!ok || !fs) {
+        serialDevice->println("ERR\tNO_SD");
+        serialDevice->println("<<<USB_LIST_END>>>");
+        serialDevice->flush();
+        return false;
+    }
+    if (!fs->exists(filepath)) {
+        serialDevice->println("ERR\tNOT_FOUND");
+        serialDevice->println("<<<USB_LIST_END>>>");
+        serialDevice->flush();
+        return false;
+    }
+
+    File root = fs->open(filepath);
+    if (!root || !root.isDirectory()) {
+        if (root) root.close();
+        serialDevice->println("ERR\tNOT_DIR");
+        serialDevice->println("<<<USB_LIST_END>>>");
+        serialDevice->flush();
+        return false;
+    }
+
+    while (true) {
+        bool isDir = false;
+        String fullPath = root.getNextFileName(&isDir);
+        if (fullPath.length() == 0) break;
+        if (!fullPath.startsWith("/")) fullPath = "/" + fullPath;
+        if (isDir) {
+            serialDevice->print("D\t");
+            serialDevice->print(fullPath);
+            serialDevice->println("\t0");
+        } else {
+            size_t sz = 0;
+            File f = fs->open(fullPath, FILE_READ);
+            if (f) {
+                sz = f.size();
+                f.close();
+            }
+            serialDevice->print("F\t");
+            serialDevice->print(fullPath);
+            serialDevice->print("\t");
+            serialDevice->println((unsigned long long)sz);
+        }
+        yield();
+    }
+    root.close();
+    serialDevice->println("<<<USB_LIST_END>>>");
+    serialDevice->flush();
+    return true;
+}
+
+uint32_t usbGetCallback(cmd *c) {
+    Command cmd(c);
+    String fsType = cmd.getArgument("fs_type").getValue();
+    String filepath = cmd.getArgument("filepath").getValue();
+    filepath.trim();
+    if (filepath.length() == 0) {
+        serialDevice->println("<<<USB_FILE_ERR>>> EMPTY_PATH");
+        serialDevice->flush();
+        return false;
+    }
+    if (!filepath.startsWith("/")) filepath = "/" + filepath;
+
+    bool ok = false;
+    FS *fs = usbSelectFs(fsType, ok);
+    if (!ok || !fs) {
+        serialDevice->println("<<<USB_FILE_ERR>>> NO_SD");
+        serialDevice->flush();
+        return false;
+    }
+    if (!fs->exists(filepath)) {
+        serialDevice->println("<<<USB_FILE_ERR>>> NOT_FOUND");
+        serialDevice->flush();
+        return false;
+    }
+
+    File checkFile = fs->open(filepath, FILE_READ);
+    if (!checkFile || checkFile.isDirectory()) {
+        if (checkFile) checkFile.close();
+        serialDevice->println("<<<USB_FILE_ERR>>> NOT_FILE");
+        serialDevice->flush();
+        return false;
+    }
+    uint64_t totalSize = checkFile.size();
+    checkFile.close();
+
+    String crc = crc32File(*fs, filepath);
+    File file = fs->open(filepath, FILE_READ);
+    if (!file) {
+        serialDevice->println("<<<USB_FILE_ERR>>> OPEN_FAIL");
+        serialDevice->flush();
+        return false;
+    }
+
+    serialDevice->print("<<<USB_FILE_BEGIN>>> ");
+    serialDevice->print((unsigned long long)totalSize);
+    serialDevice->print(" ");
+    serialDevice->println(crc);
+
+    uint8_t rawBuf[384];
+    char b64Buf[516];
+    size_t n;
+    while ((n = file.read(rawBuf, sizeof(rawBuf))) > 0) {
+        size_t encLen = usbBase64Encode(rawBuf, n, b64Buf);
+        serialDevice->write((const uint8_t *)b64Buf, encLen);
+        serialDevice->write('\n');
+        yield();
+    }
+    file.close();
+    serialDevice->println("<<<USB_FILE_END>>>");
+    serialDevice->flush();
+    return true;
+}
+
 void createStorageCommand(SimpleCLI *cli) {
     Command cmd = cli->addCompositeCommand("storage");
 
@@ -967,6 +1133,14 @@ void createStorageCommand(SimpleCLI *cli) {
 
     Command cmdFree = cmd.addCommand("free", freeStorageCallback);
     cmdFree.addPosArg("storage_type");
+
+    Command cmdUsbList = cmd.addCommand("usb_list", usbListCallback);
+    cmdUsbList.addPosArg("fs_type", "sd");
+    cmdUsbList.addPosArg("filepath", "/");
+
+    Command cmdUsbGet = cmd.addCommand("usb_get", usbGetCallback);
+    cmdUsbGet.addPosArg("fs_type", "sd");
+    cmdUsbGet.addPosArg("filepath");
 }
 
 void createStorageCommands(SimpleCLI *cli) {

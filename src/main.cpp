@@ -132,9 +132,10 @@ tft_logger tft = tft_logger(); // Invoke custom library
 tft_sprite sprite = tft_sprite(&tft);
 tft_sprite draw = tft_sprite(&tft);
 volatile int tftWidth = TFT_HEIGHT;
+volatile bool directTouchMenuActive = false;
 #ifdef HAS_TOUCH
 volatile int tftHeight =
-    TFT_WIDTH - 20; // 20px to draw the TouchFooter(), were the btns are being read in touch devices.
+    TFT_WIDTH - TOUCH_FOOTER_H; // Reserved height for the bottom touch bar.
 #else
 volatile int tftHeight = TFT_WIDTH;
 #endif
@@ -144,6 +145,7 @@ SerialDisplayClass &sprite = tft;
 SerialDisplayClass &draw = tft;
 volatile int tftWidth = VECTOR_DISPLAY_DEFAULT_HEIGHT;
 volatile int tftHeight = VECTOR_DISPLAY_DEFAULT_WIDTH;
+volatile bool directTouchMenuActive = false;
 #endif
 
 #include "core/display.h"
@@ -227,7 +229,7 @@ void begin_tft() {
     tft.setRotation(bruceConfigPins.rotation);
     tftWidth = tft.width();
 #ifdef HAS_TOUCH
-    tftHeight = tft.height() - 20;
+    tftHeight = tft.height() - TOUCH_FOOTER_H;
 #else
     tftHeight = tft.height();
 #endif
