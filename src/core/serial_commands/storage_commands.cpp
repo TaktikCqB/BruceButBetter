@@ -1069,7 +1069,8 @@ uint32_t usbGetCallback(cmd *c) {
     }
     uint64_t totalSize = file.size();
 
-    serialDevice->printf("<<<USB_FILE_BEGIN>>> %llu\n", (unsigned long long)totalSize);
+    serialDevice->print("<<<USB_FILE_BEGIN>>> ");
+    serialDevice->println((size_t)totalSize);
 
     static uint8_t rawBuf[384];
     static char b64Buf[516];
@@ -1084,7 +1085,10 @@ uint32_t usbGetCallback(cmd *c) {
     }
     file.close();
     uint32_t finalCrc = crc ^ 0xFFFFFFFFu;
-    serialDevice->printf("<<<USB_FILE_END>>> %08X\n", (unsigned int)finalCrc);
+    char crcHex[9];
+    snprintf(crcHex, sizeof(crcHex), "%08X", (unsigned int)finalCrc);
+    serialDevice->print("<<<USB_FILE_END>>> ");
+    serialDevice->println(String(crcHex));
     serialDevice->flush();
     return true;
 }
