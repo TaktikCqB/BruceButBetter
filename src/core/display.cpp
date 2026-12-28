@@ -170,9 +170,9 @@ void TouchFooter(uint16_t color) {
     // [ < Back ] button
     tft.drawRoundRect(midX0, btnY, midW, btnH, 6, border);
     tft.setTextColor(color, bg);
-    tft.setTextSize(midW >= 80 ? FM : FP);
+    tft.setTextSize(midW >= 56 ? FM : FP);
     tft.setTextDatum(MC_DATUM);
-    tft.drawString("< Back", midX0 + midW / 2, btnY + btnH / 2);
+    tft.drawString(midW >= 84 ? "< Back" : "Back", midX0 + midW / 2, btnY + btnH / 2);
 
     // [ Home ] button
     tft.drawRoundRect(midX1, btnY, midW, btnH, 6, border);
@@ -198,6 +198,165 @@ void TouchFooter(uint16_t color) {
 ***************************************************************************************/
 void MegaFooter(uint16_t color) { TouchFooter(color); }
 
+/***************************************************************************************
+** Function name: runMatrixScreensaver
+** Description:   Full-screen Matrix Digital Rain animation (boot splash & screensaver)
+***************************************************************************************/
+void runMatrixScreensaver(uint32_t durationMs, bool showBootLogo) {
+#if defined(HAS_SCREEN)
+    static const char GLYPHS[] = "0123456789ABCDEFZXY@#$%&*+<>?=/:;[]{}";
+    static const uint32_t NUM_GLYPHS = sizeof(GLYPHS) - 1;
+    static const int MAX_COLS = 44;
+    static const int CELL_W = 8;
+    static const int CELL_H = 10;
+    static const uint16_t COL_HEAD = 0xD7FA; // Bright phosphor white-green
+    static const uint16_t COL_NEAR = 0x07E0; // Neon Matrix green
+    static const uint16_t COL_MID  = 0x04A0; // Medium green
+    static const uint16_t COL_DIM  = 0x0240; // Dark green
+
+    uint8_t oldDatum = tft.getTextDatum();
+    matrixScreensaverActive = true;
+    touchPoint.Clear();
+    AnyKeyPress = EscPress = SelPress = PrevPress = NextPress = UpPress = DownPress = false;
+
+    if (isScreenOff || dimmer) {
+        isScreenOff = false;
+        dimmer = false;
+        getBrightness();
+    }
+
+    const int fullW = tft.width();
+    const int fullH = tft.height();
+    int cols = fullW / CELL_W;
+    if (cols > MAX_COLS) cols = MAX_COLS;
+    if (cols < 1) cols = 1;
+    int rows = fullH / CELL_H;
+    if (rows < 1) rows = 1;
+
+    int16_t head[MAX_COLS];
+    uint8_t trail[MAX_COLS];
+    uint8_t speed[MAX_COLS];
+    uint8_t tick[MAX_COLS];
+
+    for (int c = 0; c < cols; ++c) {
+        head[c] = -(int16_t)(esp_random() % (uint32_t)rows);
+        trail[c] = (uint8_t)(6 + (esp_random() % 12));
+        speed[c] = (uint8_t)(1 + (esp_random() % 3));
+        tick[c] = 0;
+    }
+
+    const int boxW = 176;
+    const int boxH = 54;
+    const int boxX = (fullW - boxW) / 2;
+    const int boxY = (fullH - boxH) / 2;
+    bool badgeShown = false;
+
+    auto overlapsBox = [&](int px, int py) -> bool {
+        if (!badgeShown) return false;
+        return (px + CELL_W > boxX - 2) && (px < boxX + boxW + 2) &&
+               (py + CELL_H > boxY - 2) && (py < boxY + boxH + 2);
+    };
+
+    auto drawGlyph = [&](int c, int r, uint16_t color) {
+        if (r < 0 || r >= rows) return;
+        int px = c * CELL_W;
+        int py = r * CELL_H;
+        if (overlapsBox(px, py)) return;
+        char ch[2] = {GLYPHS[esp_random() % NUM_GLYPHS], '\0'};
+        tft.setTextColor(color, TFT_BLACK);
+        tft.drawString(ch, px + 1, py + 1);
+    };
+
+    auto drawBadge = [&]() {
+        tft.fillRect(boxX, boxY, boxW, boxH, TFT_BLACK);
+        tft.drawRect(boxX, boxY, boxW, boxH, COL_NEAR);
+        tft.drawRect(boxX + 3, boxY + 3, boxW - 6, boxH - 6, 0x03A0);
+        tft.setTextDatum(MC_DATUM);
+        tft.setTextSize(FM);
+        tft.setTextColor(COL_HEAD, TFT_BLACK);
+        tft.drawString("BRUCE", fullW / 2, boxY + 19);
+        tft.setTextSize(FP);
+        tft.setTextColor(COL_NEAR, TFT_BLACK);
+        tft.drawString("MATRIX EDITION", fullW / 2, boxY + 39);
+        tft.setTextSize(1);
+        tft.setTextDatum(TL_DATUM);
+        badgeShown = true;
+    };
+
+    tft.fillScreen(TFT_BLACK);
+    tft.setTextSize(1);
+    tft.setTextDatum(TL_DATUM);
+
+    const unsigned long startMs = millis();
+    while (true) {
+        unsigned long elapsed = millis() - startMs;
+        if (durationMs > 0 && elapsed >= durationMs) break;
+        if (touchPoint.pressed || AnyKeyPress || EscPress || SelPress ||
+            PrevPress || NextPress || UpPress || DownPress) {
+            break;
+        }
+
+        if (showBootLogo && !badgeShown && elapsed >= 700) {
+            drawBadge();
+        }
+
+        for (int c = 0; c < cols; ++c) {
+            if (++tick[c] < speed[c]) continue;
+            tick[c] = 0;
+
+            int h = head[c];
+            int tLen = trail[c];
+
+            drawGlyph(c, h, COL_HEAD);
+            drawGlyph(c, h - 1, COL_NEAR);
+            drawGlyph(c, h - 3, COL_MID);
+            drawGlyph(c, h - (tLen * 2) / 3, COL_DIM);
+
+            // Subtle shimmer inside the active trail
+            if (tLen > 4 && (esp_random() & 3u) == 0u) {
+                int sh = h - 2 - (int)(esp_random() % (uint32_t)(tLen - 2));
+                drawGlyph(c, sh, COL_MID);
+            }
+
+            // Erase tail cell
+            int er = h - tLen;
+            if (er >= 0 && er < rows) {
+                int ex = c * CELL_W;
+                int ey = er * CELL_H;
+                if (!overlapsBox(ex, ey)) {
+                    tft.fillRect(ex, ey, CELL_W, CELL_H, TFT_BLACK);
+                }
+            }
+
+            head[c] = (int16_t)(h + 1);
+            if (h - tLen > rows) {
+                head[c] = -(int16_t)(esp_random() % (uint32_t)(rows / 2 + 4));
+                trail[c] = (uint8_t)(6 + (esp_random() % 12));
+                speed[c] = (uint8_t)(1 + (esp_random() % 3));
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(33));
+    }
+
+    // Swallow the wake tap/key so it never triggers an underlying menu tile
+    touchPoint.Clear();
+    AnyKeyPress = EscPress = SelPress = PrevPress = NextPress = UpPress = DownPress = false;
+    delay(120);
+    touchPoint.Clear();
+    AnyKeyPress = EscPress = SelPress = PrevPress = NextPress = UpPress = DownPress = false;
+
+    previousMillis = millis();
+    matrixScreensaverActive = false;
+    tft.setTextDatum(oldDatum);
+    tft.setTextSize(FM);
+    tft.fillScreen(bruceConfig.bgColor);
+#else
+    (void)durationMs;
+    (void)showBootLogo;
+#endif
+}
+
 #if defined(HAS_TOUCH) && !UI_COMPACT
 struct DirectTouchGuard {
     bool prev;
@@ -216,7 +375,7 @@ struct TouchListLayout {
 
 static TouchListLayout getTouchListLayout(uint8_t menuType, int total, int index) {
     TouchListLayout l;
-    const int maxRows = 4;
+    const int maxRows = (tftHeight >= 260) ? 5 : 4;
     l.visible = total < maxRows ? total : maxRows;
     if (l.visible < 1) l.visible = 1;
     l.first = 0;
@@ -942,6 +1101,21 @@ int loopOptions(
             index = -1;
             break;
         }
+#if defined(HAS_SCREEN) && !UI_COMPACT
+        {
+            unsigned long idleLimitMs = (bruceConfig.dimmerSet > 0)
+                                            ? ((unsigned long)bruceConfig.dimmerSet * 1000UL)
+                                            : 30000UL;
+            if (!matrixScreensaverActive && (millis() - previousMillis >= idleLimitMs)) {
+                runMatrixScreensaver(0, false);
+                menuOpenTs = millis();
+                firstRender = true;
+                redraw = true;
+                drawMainBorder();
+                continue;
+            }
+        }
+#endif
         // Check for shutdown before drawing menu to avoid drawing a black bar on the screen
         if (exit) break;
 #if UI_COMPACT
@@ -1135,6 +1309,22 @@ int loopOptions(
         if (touchPoint.pressed && touchPoint.y < tftHeight && (millis() - menuOpenTs > 220)) {
             int tx = touchPoint.x;
             int ty = touchPoint.y;
+            if (menuType == MENU_TYPE_MAIN && ty < STATUS_BAR_HEIGHT) {
+                touchPoint.Clear();
+                AnyKeyPress = false;
+                SelPress = false;
+                EscPress = false;
+                PrevPress = false;
+                NextPress = false;
+                UpPress = false;
+                DownPress = false;
+                runMatrixScreensaver(0, false);
+                menuOpenTs = millis();
+                firstRender = true;
+                redraw = true;
+                drawMainBorder();
+                continue;
+            }
             int hit = -1;
             if (menuType == MENU_TYPE_MAIN) {
                 hit = mainMenuHitTile(tx, ty, static_cast<int>(options.size()));

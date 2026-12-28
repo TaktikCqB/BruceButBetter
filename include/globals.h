@@ -100,6 +100,7 @@ extern bool isWebUIActive; // inform if WebUI is active or not
 extern volatile int tftWidth;
 extern volatile int tftHeight;
 extern volatile bool directTouchMenuActive;
+extern volatile bool matrixScreensaverActive;
 
 extern String wifiIP;
 

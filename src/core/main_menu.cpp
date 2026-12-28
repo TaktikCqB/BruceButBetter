@@ -44,7 +44,8 @@ static MainTileRect getMainTileRect(int idx, int total) {
         return r;
     }
 
-    const int topH = (availH - gapY) * 65 / 100;
+    const int topPct = (tftHeight > tftWidth) ? 58 : 65;
+    const int topH = (availH - gapY) * topPct / 100;
     const int botH = availH - gapY - topH;
     if (idx < 2) {
         r.x = marginX + idx * (colW + gapX);
@@ -145,16 +146,30 @@ void drawTouchMainMenu(int selectedIndex, const std::vector<Option> &items) {
         String label = items[i].label;
         if (hero) {
             drawTileVectorIcon(label, r.x + r.w / 2, r.y + r.h / 2 - 14, fg, fill, true);
-            tft.setTextSize(FG);
+            int heroTextSize = (static_cast<int>(label.length()) * LW * FG <= r.w - 12) ? FG : FM;
+            tft.setTextSize(heroTextSize);
             tft.setTextDatum(MC_DATUM);
             tft.setTextColor(fg, fill);
             tft.drawString(label, r.x + r.w / 2, r.y + r.h - 20);
+        } else if (r.w < 136 && r.h >= 56) {
+            // Portrait utility tiles: stack icon above centered label so nothing overflows
+            drawTileVectorIcon(label, r.x + r.w / 2, r.y + r.h / 2 - 11, fg, fill, false);
+            int tSize = (static_cast<int>(label.length()) * LW * FM <= r.w - 10) ? FM : FP;
+            tft.setTextSize(tSize);
+            tft.setTextDatum(MC_DATUM);
+            tft.setTextColor(fg, fill);
+            tft.drawString(label, r.x + r.w / 2, r.y + r.h - 16);
         } else {
-            drawTileVectorIcon(label, r.x + 28, r.y + r.h / 2, fg, fill, false);
-            tft.setTextSize(FM);
+            // Landscape utility tiles: center [icon + gap + label] horizontally
+            int tSize = (22 + 8 + static_cast<int>(label.length()) * LW * FM <= r.w - 12) ? FM : FP;
+            int textW = static_cast<int>(label.length()) * LW * tSize;
+            int groupW = 22 + 8 + textW;
+            int startX = r.x + (r.w - groupW) / 2;
+            drawTileVectorIcon(label, startX + 11, r.y + r.h / 2, fg, fill, false);
+            tft.setTextSize(tSize);
             tft.setTextDatum(ML_DATUM);
             tft.setTextColor(fg, fill);
-            tft.drawString(label, r.x + 50, r.y + r.h / 2);
+            tft.drawString(label, startX + 30, r.y + r.h / 2);
         }
     }
 

@@ -133,6 +133,7 @@ tft_sprite sprite = tft_sprite(&tft);
 tft_sprite draw = tft_sprite(&tft);
 volatile int tftWidth = TFT_HEIGHT;
 volatile bool directTouchMenuActive = false;
+volatile bool matrixScreensaverActive = false;
 #ifdef HAS_TOUCH
 volatile int tftHeight =
     TFT_WIDTH - TOUCH_FOOTER_H; // Reserved height for the bottom touch bar.
@@ -146,6 +147,7 @@ SerialDisplayClass &draw = tft;
 volatile int tftWidth = VECTOR_DISPLAY_DEFAULT_HEIGHT;
 volatile int tftHeight = VECTOR_DISPLAY_DEFAULT_WIDTH;
 volatile bool directTouchMenuActive = false;
+volatile bool matrixScreensaverActive = false;
 #endif
 
 #include "core/display.h"
@@ -276,6 +278,11 @@ void boot_screen_anim() {
     if (boot_img == 0 && LittleFS.exists("/boot.jpg")) boot_img = 2;
     else if (boot_img == 0 && LittleFS.exists("/boot.gif")) boot_img = 4;
     if (bruceConfig.theme.boot_img) boot_img = 5; // override others
+
+    if (boot_img == 0) {
+        runMatrixScreensaver(3200, true);
+        return;
+    }
 
     tft.drawPixel(0, 0, 0);       // Forces back communication with TFT, to avoid ghosting
                                   // Start image loop

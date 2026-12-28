@@ -257,6 +257,8 @@ void TouchFooter(uint16_t color = bruceConfig.priColor);
 
 void MegaFooter(uint16_t color = bruceConfig.priColor);
 
+void runMatrixScreensaver(uint32_t durationMs = 0, bool showBootLogo = false);
+
 #if defined(HAS_TOUCH) && !UI_COMPACT
 int mainMenuHitTile(int tx, int ty, int total);
 void drawTouchMainMenu(int selectedIndex, const std::vector<Option> &items);

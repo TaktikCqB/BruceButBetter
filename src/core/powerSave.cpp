@@ -14,6 +14,10 @@ void fadeOutScreen(int startValue) {
 }
 
 void checkPowerSaveTime() {
+    if (matrixScreensaverActive) {
+        previousMillis = millis();
+        return;
+    }
     if (bruceConfig.dimmerSet == 0) return;
 
     unsigned long elapsed = millis() - previousMillis;
