@@ -970,6 +970,9 @@ uint32_t usbListCallback(cmd *c) {
     filepath.trim();
     if (filepath.length() == 0) filepath = "/";
     if (!filepath.startsWith("/")) filepath = "/" + filepath;
+    while (filepath.length() > 1 && filepath.endsWith("/")) {
+        filepath.remove(filepath.length() - 1);
+    }
 
     serialDevice->println("<<<USB_LIST_BEGIN>>>");
     bool ok = false;
@@ -980,7 +983,7 @@ uint32_t usbListCallback(cmd *c) {
         serialDevice->flush();
         return false;
     }
-    if (!fs->exists(filepath)) {
+    if (filepath != "/" && !fs->exists(filepath)) {
         serialDevice->println("ERR\tNOT_FOUND");
         serialDevice->println("<<<USB_LIST_END>>>");
         serialDevice->flush();
@@ -1046,6 +1049,9 @@ uint32_t usbGetCallback(cmd *c) {
         return false;
     }
     if (!filepath.startsWith("/")) filepath = "/" + filepath;
+    while (filepath.length() > 1 && filepath.endsWith("/")) {
+        filepath.remove(filepath.length() - 1);
+    }
 
     bool ok = false;
     FS *fs = usbSelectFs(fsType, ok);
