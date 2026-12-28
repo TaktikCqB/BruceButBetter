@@ -64,12 +64,15 @@ def get_file(ser: serial.Serial, fs_type: str, remote_path: str, out_dir: Path) 
             break
     meta = line.split()
     expected_size = int(meta[1])
-    expected_crc = meta[2].strip().upper() if len(meta) > 2 else ""
+    expected_crc = ""
 
     chunks = []
     while True:
         line = read_line(ser, 30.0)
-        if line == "<<<USB_FILE_END>>>":
+        if line.startswith("<<<USB_FILE_END>>>"):
+            end_parts = line.split()
+            if len(end_parts) > 1:
+                expected_crc = end_parts[1].strip().upper()
             break
         if line:
             chunks.append(line)
@@ -78,7 +81,7 @@ def get_file(ser: serial.Serial, fs_type: str, remote_path: str, out_dir: Path) 
     if len(data) != expected_size:
         raise RuntimeError(f"Size mismatch for {remote_path}: got {len(data)}, expected {expected_size}")
     actual_crc = f"{zlib.crc32(data) & 0xFFFFFFFF:08X}"
-    if expected_crc and expected_crc != "00000000" and actual_crc != expected_crc:
+    if expected_crc and actual_crc != expected_crc:
         raise RuntimeError(f"CRC32 mismatch for {remote_path}: {actual_crc} != {expected_crc}")
 
     rel = remote_path.lstrip("/").replace("/", os.sep)

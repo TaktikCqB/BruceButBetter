@@ -359,13 +359,17 @@
       }
       const meta = line.split(" ");
       const expectedSize = Number(meta[1]) || 0;
-      const expectedCrc = (meta[2] || "").trim().toUpperCase();
+      let expectedCrc = "";
       const b64Lines = [];
       let estBytes = 0;
 
       while (true) {
         line = await readLine(30000);
-        if (line === "<<<USB_FILE_END>>>") break;
+        if (line.startsWith("<<<USB_FILE_END>>>")) {
+          const endParts = line.trim().split(/\s+/);
+          if (endParts.length > 1) expectedCrc = endParts[1].toUpperCase();
+          break;
+        }
         if (line.length === 0) continue;
         b64Lines.push(line);
         estBytes += Math.floor((line.length * 3) / 4);
@@ -378,7 +382,7 @@
 
       const bytes = decodeBase64Chunks(b64Lines, expectedSize);
       const actualCrc = crc32Hex(bytes);
-      if (expectedCrc && expectedCrc !== "00000000" && actualCrc !== expectedCrc) {
+      if (expectedCrc && actualCrc !== expectedCrc) {
         throw new Error(`Помилка CRC32: ${actualCrc} != ${expectedCrc}`);
       }
 

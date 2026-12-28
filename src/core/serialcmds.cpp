@@ -50,7 +50,11 @@ void handleSerialCommands(SerialCli &serialCli) {
     Serial.println("COMMAND: " + cmd_str);
     serialCli.parse(cmd_str);
     serialDevice->print("# "); // prompt
-    backToMenu();              // forced menu redrawn
+    String trimmedCmd = cmd_str;
+    trimmedCmd.trim();
+    if (!trimmedCmd.startsWith("storage ")) {
+        backToMenu(); // forced menu redrawn
+    }
 }
 
 void _serialCmdsTaskLoop(void *pvParameters) {

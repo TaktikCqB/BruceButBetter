@@ -1025,6 +1025,16 @@ uint32_t usbListCallback(cmd *c) {
     return true;
 }
 
+static uint32_t usbCrc32Update(uint32_t crc, const uint8_t *buf, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= (uint32_t)buf[i];
+        for (int k = 0; k < 8; ++k) {
+            crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+        }
+    }
+    return crc;
+}
+
 uint32_t usbGetCallback(cmd *c) {
     Command cmd(c);
     String fsType = cmd.getArgument("fs_type").getValue();
@@ -1050,37 +1060,31 @@ uint32_t usbGetCallback(cmd *c) {
         return false;
     }
 
-    File checkFile = fs->open(filepath, FILE_READ);
-    if (!checkFile || checkFile.isDirectory()) {
-        if (checkFile) checkFile.close();
+    File file = fs->open(filepath, FILE_READ);
+    if (!file || file.isDirectory()) {
+        if (file) file.close();
         serialDevice->println("<<<USB_FILE_ERR>>> NOT_FILE");
         serialDevice->flush();
         return false;
     }
-    uint64_t totalSize = checkFile.size();
-    checkFile.close();
+    uint64_t totalSize = file.size();
 
-    String crc = crc32File(*fs, filepath);
-    File file = fs->open(filepath, FILE_READ);
-    if (!file) {
-        serialDevice->println("<<<USB_FILE_ERR>>> OPEN_FAIL");
-        serialDevice->flush();
-        return false;
-    }
+    serialDevice->printf("<<<USB_FILE_BEGIN>>> %llu\n", (unsigned long long)totalSize);
 
-    serialDevice->printf("<<<USB_FILE_BEGIN>>> %llu %s\n", (unsigned long long)totalSize, crc.c_str());
-
-    uint8_t rawBuf[384];
-    char b64Buf[516];
+    static uint8_t rawBuf[384];
+    static char b64Buf[516];
+    uint32_t crc = 0xFFFFFFFFu;
     size_t n;
     while ((n = file.read(rawBuf, sizeof(rawBuf))) > 0) {
+        crc = usbCrc32Update(crc, rawBuf, n);
         size_t encLen = usbBase64Encode(rawBuf, n, b64Buf);
         serialDevice->write((uint8_t *)b64Buf, encLen);
         serialDevice->println();
         yield();
     }
     file.close();
-    serialDevice->println("<<<USB_FILE_END>>>");
+    uint32_t finalCrc = crc ^ 0xFFFFFFFFu;
+    serialDevice->printf("<<<USB_FILE_END>>> %08X\n", (unsigned int)finalCrc);
     serialDevice->flush();
     return true;
 }
