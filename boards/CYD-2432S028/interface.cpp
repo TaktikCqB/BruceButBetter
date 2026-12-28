@@ -243,6 +243,12 @@ void InputHandler(void) {
                 t.y = (tftHeight + TOUCH_FOOTER_H) - tmp;
             }
 #endif
+            const int fullScreenH = tftHeight + TOUCH_FOOTER_H;
+            if (t.x < 0) t.x = 0;
+            else if (t.x >= tftWidth) t.x = tftWidth - 1;
+            if (t.y < 0) t.y = 0;
+            else if (t.y >= fullScreenH) t.y = fullScreenH - 1;
+
             // Serial.printf("\nROT: Touch Pressed on x=%d, y=%d\n", t.x, t.y);
 
             if (!wakeUpScreen()) AnyKeyPress = true;

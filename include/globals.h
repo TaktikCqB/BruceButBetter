@@ -101,6 +101,7 @@ extern volatile int tftWidth;
 extern volatile int tftHeight;
 extern volatile bool directTouchMenuActive;
 extern volatile bool matrixScreensaverActive;
+extern volatile bool touchKeyboardActive;
 
 extern String wifiIP;
 

@@ -134,6 +134,7 @@ tft_sprite draw = tft_sprite(&tft);
 volatile int tftWidth = TFT_HEIGHT;
 volatile bool directTouchMenuActive = false;
 volatile bool matrixScreensaverActive = false;
+volatile bool touchKeyboardActive = false;
 #ifdef HAS_TOUCH
 volatile int tftHeight =
     TFT_WIDTH - TOUCH_FOOTER_H; // Reserved height for the bottom touch bar.
@@ -148,6 +149,7 @@ volatile int tftWidth = VECTOR_DISPLAY_DEFAULT_HEIGHT;
 volatile int tftHeight = VECTOR_DISPLAY_DEFAULT_WIDTH;
 volatile bool directTouchMenuActive = false;
 volatile bool matrixScreensaverActive = false;
+volatile bool touchKeyboardActive = false;
 #endif
 
 #include "core/display.h"

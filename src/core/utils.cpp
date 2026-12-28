@@ -199,6 +199,8 @@ void showDeviceInfo() {
 ** Touchscreen Mapping, include this function after reading the touchPoint
 **********************************************************************/
 void touchHeatMap(struct TouchPoint t) {
+    if (touchKeyboardActive) return;
+
     const int arrowW = tftWidth / 6;
 
     // Bottom navigation bar (active everywhere): [ ▲ ] [ < Back ] [ Home ] [ ▼ ]

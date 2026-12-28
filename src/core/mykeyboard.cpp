@@ -1398,6 +1398,571 @@ String generalKeyboard(
     return current_text;
 }
 
+#if defined(HAS_TOUCH) && !UI_COMPACT
+namespace {
+enum TouchKbMode : uint8_t {
+    KB_MODE_ABC = 0,
+    KB_MODE_NUM = 1,
+    KB_MODE_SYM = 2,
+    KB_MODE_HEX = 3,
+};
+
+enum TouchKeyAct : uint8_t {
+    TK_CHAR = 0,
+    TK_BKSP,
+    TK_SHIFT,
+    TK_SPACE,
+    TK_OK,
+    TK_ESC,
+    TK_MODE_ABC,
+    TK_MODE_NUM,
+    TK_MODE_SYM,
+    TK_SYM_PAGE,
+};
+
+struct TouchKey {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+    char ch;
+    const char *label;
+    TouchKeyAct act;
+};
+
+struct TouchKbGuard {
+    bool prevDirect;
+    bool prevKb;
+    TouchKbGuard() : prevDirect(directTouchMenuActive), prevKb(touchKeyboardActive) {
+        directTouchMenuActive = true;
+        touchKeyboardActive = true;
+    }
+    ~TouchKbGuard() {
+        directTouchMenuActive = prevDirect;
+        touchKeyboardActive = prevKb;
+    }
+};
+
+static inline bool isDark565(uint16_t c) {
+    int r = (c >> 11) & 0x1F;
+    int g = (c >> 5) & 0x3F;
+    int b = c & 0x1F;
+    return (r * 2 + g + b) < 60;
+}
+
+static inline TouchKey makeCharKey(char c) { return {0, 0, 0, 0, c, nullptr, TK_CHAR}; }
+static inline TouchKey makeActKey(const char *label, TouchKeyAct act) {
+    return {0, 0, 0, 0, 0, label, act};
+}
+static inline bool keyContains(const TouchKey &k, int tx, int ty) {
+    return tx >= k.x && tx < (k.x + k.w) && ty >= k.y && ty < (k.y + k.h);
+}
+
+static String touchKeyboard(
+    String current_text, int max_size, String textbox_title, bool mask_input, TouchKbMode initialMode,
+    bool lockMode
+) {
+    TouchKbGuard guard;
+    resetTftDisplay();
+
+    // Use the entire physical display (including bottom TOUCH_FOOTER_H area) for big finger-friendly keys.
+    const int fullW = tft.width();
+    const int fullH = tft.height();
+    const bool portrait = (fullW < 280);
+    const int gridY = 43;
+    const int gridH = fullH - 45;
+
+    const uint16_t bgCol = bruceConfig.bgColor;
+    const bool darkBg = isDark565(bgCol);
+    const uint16_t charFill = darkBg ? 0x18C3 : 0xDEFB;
+    const uint16_t fnFill = darkBg ? 0x2945 : 0xC618;
+    const uint16_t okFill = darkBg ? 0x04A2 : 0x0420;
+    const uint16_t escFill = darkBg ? 0x8000 : 0xB800;
+    const uint16_t keyBorder = darkBg ? 0x5AEB : 0x7BEF;
+    const uint16_t keyText = darkBg ? TFT_WHITE : TFT_BLACK;
+    const uint16_t boxFill = darkBg ? 0x0841 : 0xFFFF;
+    const uint16_t accent = bruceConfig.priColor;
+    const uint16_t accentText = getComplementaryColor2(accent);
+
+    TouchKbMode mode = initialMode;
+    bool caps = false;
+    uint8_t symPage = 0;
+    bool lastCharShown = false;
+    unsigned long unmaskUntilMs = 0;
+    std::vector<TouchKey> keys;
+    keys.reserve(40);
+
+    const TouchKey bkspKey = {(int16_t)(fullW - 47), 13, 44, 28, 0, "<-", TK_BKSP};
+    const int inputX = 3;
+    const int inputY = 13;
+    const int inputW = fullW - 53;
+    const int inputH = 28;
+
+    auto modeTag = [&]() -> const char * {
+        switch (mode) {
+            case KB_MODE_NUM: return "123";
+            case KB_MODE_SYM: return (symPage == 0) ? "#+=" : "SYM";
+            case KB_MODE_HEX: return "HEX";
+            default: return caps ? "ABC" : "abc";
+        }
+    };
+
+    auto drawKey = [&](const TouchKey &k, bool pressed) {
+        int rx = k.x + 1;
+        int ry = k.y + 1;
+        int rw = k.w - 2;
+        int rh = k.h - 2;
+        if (rw < 4 || rh < 4) return;
+
+        uint16_t fill = charFill;
+        uint16_t border = keyBorder;
+        uint16_t fg = keyText;
+
+        if (pressed) {
+            fill = accent;
+            border = TFT_WHITE;
+            fg = accentText;
+        } else if (k.act == TK_OK) {
+            fill = okFill;
+            border = darkBg ? 0x07E0 : 0x0320;
+            fg = TFT_WHITE;
+        } else if (k.act == TK_ESC) {
+            fill = escFill;
+            border = darkBg ? 0xF800 : 0x8000;
+            fg = TFT_WHITE;
+        } else if (k.act == TK_SHIFT && caps) {
+            fill = accent;
+            border = TFT_WHITE;
+            fg = accentText;
+        } else if (k.act != TK_CHAR && k.act != TK_SPACE) {
+            fill = fnFill;
+        }
+
+        tft.fillRoundRect(rx, ry, rw, rh, 5, fill);
+        tft.drawRoundRect(rx, ry, rw, rh, 5, border);
+
+        char charBuf[2] = {0, 0};
+        const char *text = k.label;
+        if (k.act == TK_CHAR) {
+            char c = k.ch;
+            if (mode == KB_MODE_ABC && caps && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+            charBuf[0] = c;
+            text = charBuf;
+        } else if (k.act == TK_SHIFT) {
+            text = caps ? "CAPS" : "Shift";
+        } else if (k.act == TK_SYM_PAGE) {
+            text = (symPage == 0) ? "1/2" : "2/2";
+        }
+        if (!text) text = "";
+
+        int tlen = (int)strlen(text);
+        int textSize = FM;
+        if (k.act == TK_CHAR && k.ch >= '0' && k.ch <= '9' && k.w >= 50 && k.h >= 44) {
+            textSize = FG;
+        } else if (tlen * LW * FM > (k.w - 6)) {
+            textSize = FP;
+        }
+
+        tft.setTextSize(textSize);
+        tft.setTextColor(fg, fill);
+        tft.setTextDatum(MC_DATUM);
+        tft.drawString(text, rx + rw / 2, ry + rh / 2 + 1);
+        tft.setTextDatum(0);
+    };
+
+    auto drawHeader = [&]() {
+        // Title & mode/count row (y = 0..12)
+        tft.fillRect(0, 0, fullW, 13, bgCol);
+        String badge = String(modeTag()) + " " + String(current_text.length()) + "/" + String(max_size);
+        int badgeW = (int)badge.length() * LW * FP + 6;
+        int maxTitleChars = (fullW - badgeW - 8) / (LW * FP);
+        if (maxTitleChars < 0) maxTitleChars = 0;
+
+        tft.setTextSize(FP);
+        tft.setTextDatum(TL_DATUM);
+        tft.setTextColor(getComplementaryColor2(bgCol), bgCol);
+        if (maxTitleChars > 0) {
+            tft.drawString(textbox_title.substring(0, maxTitleChars), 4, 2);
+        }
+        tft.setTextDatum(TR_DATUM);
+        tft.setTextColor(accent, bgCol);
+        tft.drawString(badge, fullW - 4, 2);
+        tft.setTextDatum(0);
+
+        // Input box (y = 13..41)
+        tft.fillRoundRect(inputX, inputY, inputW, inputH, 5, boxFill);
+        tft.drawRoundRect(inputX, inputY, inputW, inputH, 5, accent);
+
+        String shown;
+        shown.reserve(current_text.length());
+        int len = (int)current_text.length();
+        for (int i = 0; i < len; i++) {
+            if (mask_input && !(lastCharShown && i == len - 1)) shown += '*';
+            else shown += current_text[i];
+        }
+
+        int charW = LW * FM;
+        int maxChars = (inputW - 14) / charW;
+        if (maxChars < 1) maxChars = 1;
+        bool showCursor = (len < max_size);
+        int reserveCursor = showCursor ? 1 : 0;
+        if ((int)shown.length() > maxChars - reserveCursor) {
+            int keep = maxChars - reserveCursor;
+            if (keep < 1) keep = 1;
+            shown = shown.substring((int)shown.length() - keep);
+        }
+
+        tft.setTextSize(FM);
+        tft.setTextDatum(ML_DATUM);
+        tft.setTextColor(keyText, boxFill);
+        int textX = inputX + 6;
+        int textY = inputY + inputH / 2 + 1;
+        if (shown.length() > 0) tft.drawString(shown, textX, textY);
+        if (showCursor) {
+            tft.setTextColor(accent, boxFill);
+            tft.drawString("_", textX + (int)shown.length() * charW, textY);
+        }
+        tft.setTextDatum(0);
+
+        // Dedicated top-right Backspace button
+        drawKey(bkspKey, false);
+    };
+
+    auto rowY = [&](int r, int totalRows) -> int { return gridY + (r * gridH) / totalRows; };
+    auto rowH = [&](int r, int totalRows) -> int { return rowY(r + 1, totalRows) - rowY(r, totalRows); };
+
+    auto addWeightedRow = [&](int y, int h, const std::vector<TouchKey> &items,
+                              const std::vector<int> &weights) {
+        int totalW = 0;
+        for (int w : weights) totalW += w;
+        int curX = 0;
+        int accW = 0;
+        for (size_t i = 0; i < items.size(); i++) {
+            accW += weights[i];
+            int nextX = (i + 1 == items.size()) ? fullW : (accW * fullW) / totalW;
+            TouchKey k = items[i];
+            k.x = curX;
+            k.y = y;
+            k.w = nextX - curX;
+            k.h = h;
+            keys.push_back(k);
+            curX = nextX;
+        }
+    };
+
+    auto addCharRow = [&](int y, int h, const char *chars) {
+        std::vector<TouchKey> items;
+        std::vector<int> weights;
+        for (const char *p = chars; *p != '\0'; p++) {
+            items.push_back(makeCharKey(*p));
+            weights.push_back(1);
+        }
+        addWeightedRow(y, h, items, weights);
+    };
+
+    auto buildLayout = [&]() {
+        keys.clear();
+        if (mode == KB_MODE_ABC) {
+            if (portrait) {
+                const int rows = 6;
+                addCharRow(rowY(0, rows), rowH(0, rows), "abcdef");
+                addCharRow(rowY(1, rows), rowH(1, rows), "ghijkl");
+                addCharRow(rowY(2, rows), rowH(2, rows), "mnopqr");
+                addCharRow(rowY(3, rows), rowH(3, rows), "stuvwx");
+                addWeightedRow(
+                    rowY(4, rows),
+                    rowH(4, rows),
+                    {makeActKey("Shift", TK_SHIFT), makeCharKey('y'), makeCharKey('z'),
+                     makeActKey("<-", TK_BKSP)},
+                    {2, 1, 1, 2}
+                );
+                addWeightedRow(
+                    rowY(5, rows),
+                    rowH(5, rows),
+                    {makeActKey("Esc", TK_ESC), makeActKey("123", TK_MODE_NUM),
+                     makeActKey("#+=", TK_MODE_SYM), makeActKey("SPC", TK_SPACE),
+                     makeActKey("OK", TK_OK)},
+                    {44, 48, 46, 54, 48}
+                );
+            } else {
+                const int rows = 4;
+                String lang = bruceConfig.keyboardLang;
+                if (lang == "AZERTY") {
+                    addCharRow(rowY(0, rows), rowH(0, rows), "azertyuiop");
+                    addCharRow(rowY(1, rows), rowH(1, rows), "qsdfghjklm");
+                    std::vector<TouchKey> r2;
+                    std::vector<int> w2;
+                    r2.push_back(makeActKey("Shift", TK_SHIFT));
+                    w2.push_back(52);
+                    const char *mid = "wxcvbn";
+                    for (const char *p = mid; *p != '\0'; p++) {
+                        r2.push_back(makeCharKey(*p));
+                        w2.push_back(36);
+                    }
+                    r2.push_back(makeActKey("<-", TK_BKSP));
+                    w2.push_back(52);
+                    addWeightedRow(rowY(2, rows), rowH(2, rows), r2, w2);
+                } else {
+                    const char *r0 = (lang == "QWERTZ") ? "qwertzuiop" : "qwertyuiop";
+                    const char *r1 = "asdfghjkl";
+                    const char *r2s = (lang == "QWERTZ") ? "yxcvbnm" : "zxcvbnm";
+                    addCharRow(rowY(0, rows), rowH(0, rows), r0);
+                    addCharRow(rowY(1, rows), rowH(1, rows), r1);
+                    std::vector<TouchKey> r2;
+                    std::vector<int> w2;
+                    r2.push_back(makeActKey("Shift", TK_SHIFT));
+                    w2.push_back(48);
+                    for (const char *p = r2s; *p != '\0'; p++) {
+                        r2.push_back(makeCharKey(*p));
+                        w2.push_back(32);
+                    }
+                    r2.push_back(makeActKey("<-", TK_BKSP));
+                    w2.push_back(48);
+                    addWeightedRow(rowY(2, rows), rowH(2, rows), r2, w2);
+                }
+                addWeightedRow(
+                    rowY(3, rows),
+                    rowH(3, rows),
+                    {makeActKey("Esc", TK_ESC), makeActKey("123", TK_MODE_NUM),
+                     makeActKey("#+=", TK_MODE_SYM), makeActKey("Space", TK_SPACE),
+                     makeActKey("OK", TK_OK)},
+                    {50, 62, 58, 92, 58}
+                );
+            }
+        } else if (mode == KB_MODE_NUM) {
+            const int rows = 4;
+            if (!lockMode) {
+                addCharRow(rowY(0, rows), rowH(0, rows), "123-");
+                addCharRow(rowY(1, rows), rowH(1, rows), "456.");
+                addCharRow(rowY(2, rows), rowH(2, rows), "789_");
+                addWeightedRow(
+                    rowY(3, rows),
+                    rowH(3, rows),
+                    {makeActKey("Esc", TK_ESC), makeActKey("ABC", TK_MODE_ABC), makeCharKey('0'),
+                     makeActKey("#+=", TK_MODE_SYM), makeActKey("OK", TK_OK)},
+                    portrait ? std::vector<int>{46, 50, 52, 46, 46}
+                             : std::vector<int>{54, 66, 76, 64, 60}
+                );
+            } else {
+                addCharRow(rowY(0, rows), rowH(0, rows), "123");
+                addCharRow(rowY(1, rows), rowH(1, rows), "456");
+                addCharRow(rowY(2, rows), rowH(2, rows), "789");
+                addWeightedRow(
+                    rowY(3, rows),
+                    rowH(3, rows),
+                    {makeActKey("Esc", TK_ESC), makeCharKey('-'), makeCharKey('0'), makeCharKey('.'),
+                     makeActKey("OK", TK_OK)},
+                    portrait ? std::vector<int>{46, 46, 56, 46, 46}
+                             : std::vector<int>{56, 60, 88, 60, 56}
+                );
+            }
+        } else if (mode == KB_MODE_SYM) {
+            const int rows = 4;
+            if (symPage == 0) {
+                addCharRow(rowY(0, rows), rowH(0, rows), "!@#$%&");
+                addCharRow(rowY(1, rows), rowH(1, rows), "*()-_+");
+                addCharRow(rowY(2, rows), rowH(2, rows), "=/?:;.");
+            } else {
+                addCharRow(rowY(0, rows), rowH(0, rows), "'\",<>~");
+                addCharRow(rowY(1, rows), rowH(1, rows), "`\\|[]^");
+                addCharRow(rowY(2, rows), rowH(2, rows), "{}+-_/");
+            }
+            addWeightedRow(
+                rowY(3, rows),
+                rowH(3, rows),
+                {makeActKey("Esc", TK_ESC), makeActKey("ABC", TK_MODE_ABC),
+                 makeActKey("123", TK_MODE_NUM), makeActKey("1/2", TK_SYM_PAGE),
+                 makeActKey("OK", TK_OK)},
+                portrait ? std::vector<int>{44, 50, 48, 50, 48} : std::vector<int>{50, 66, 62, 76, 66}
+            );
+        } else { // KB_MODE_HEX
+            const int rows = 5;
+            addCharRow(rowY(0, rows), rowH(0, rows), "123A");
+            addCharRow(rowY(1, rows), rowH(1, rows), "456B");
+            addCharRow(rowY(2, rows), rowH(2, rows), "789C");
+            addCharRow(rowY(3, rows), rowH(3, rows), "0DEF");
+            addWeightedRow(
+                rowY(4, rows),
+                rowH(4, rows),
+                {makeActKey("Esc", TK_ESC), makeCharKey(':'), makeActKey("<-", TK_BKSP),
+                 makeActKey("OK", TK_OK)},
+                {1, 1, 1, 1}
+            );
+        }
+    };
+
+    auto drawAll = [&]() {
+        tft.fillScreen(bgCol);
+        drawHeader();
+        for (const auto &k : keys) drawKey(k, false);
+    };
+
+    auto clearInputFlags = [&]() {
+        touchPoint.Clear();
+        AnyKeyPress = false;
+        SelPress = false;
+        EscPress = false;
+        NextPress = false;
+        PrevPress = false;
+        UpPress = false;
+        DownPress = false;
+    };
+
+    clearInputFlags();
+    buildLayout();
+    drawAll();
+
+    const unsigned long openTs = millis();
+    bool redrawAll = false;
+    bool done = false;
+
+    while (!done) {
+        if (returnToMenu || check(EscPress)) {
+            current_text = "\x1B";
+            break;
+        }
+
+        if (lastCharShown && (long)(millis() - unmaskUntilMs) >= 0) {
+            lastCharShown = false;
+            drawHeader();
+        }
+
+        if (redrawAll) {
+            drawAll();
+            redrawAll = false;
+        }
+
+#if defined(USE_TFT_eSPI_TOUCH)
+        check(AnyKeyPress);
+#endif
+        if (touchPoint.pressed) {
+            int tx = touchPoint.x;
+            int ty = touchPoint.y;
+            clearInputFlags();
+            previousMillis = millis();
+
+            // Ignore residual touch from opening the keyboard.
+            if (millis() - openTs < 150) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
+
+            const TouchKey *hit = nullptr;
+            if (keyContains(bkspKey, tx, ty)) {
+                hit = &bkspKey;
+            } else {
+                for (const auto &k : keys) {
+                    if (keyContains(k, tx, ty)) {
+                        hit = &k;
+                        break;
+                    }
+                }
+            }
+
+            if (hit != nullptr) {
+                drawKey(*hit, true);
+                bool exitNow = false;
+                bool relayout = false;
+                bool headerChanged = false;
+
+                switch (hit->act) {
+                    case TK_CHAR:
+                        if ((int)current_text.length() < max_size) {
+                            char c = hit->ch;
+                            if (mode == KB_MODE_ABC && caps && c >= 'a' && c <= 'z') {
+                                c = (char)(c - 'a' + 'A');
+                            }
+                            current_text += c;
+                            if (mask_input) {
+                                lastCharShown = true;
+                                unmaskUntilMs = millis() + 900;
+                            }
+                            headerChanged = true;
+                        }
+                        break;
+                    case TK_SPACE:
+                        if ((int)current_text.length() < max_size) {
+                            current_text += ' ';
+                            if (mask_input) {
+                                lastCharShown = false;
+                            }
+                            headerChanged = true;
+                        }
+                        break;
+                    case TK_BKSP:
+                        if (current_text.length() > 0) {
+                            current_text.remove(current_text.length() - 1);
+                            lastCharShown = false;
+                            headerChanged = true;
+                        }
+                        break;
+                    case TK_SHIFT:
+                        caps = !caps;
+                        relayout = true;
+                        break;
+                    case TK_MODE_ABC:
+                        if (!lockMode) {
+                            mode = KB_MODE_ABC;
+                            buildLayout();
+                            relayout = true;
+                        }
+                        break;
+                    case TK_MODE_NUM:
+                        if (!lockMode) {
+                            mode = KB_MODE_NUM;
+                            buildLayout();
+                            relayout = true;
+                        }
+                        break;
+                    case TK_MODE_SYM:
+                        if (!lockMode) {
+                            mode = KB_MODE_SYM;
+                            symPage = 0;
+                            buildLayout();
+                            relayout = true;
+                        }
+                        break;
+                    case TK_SYM_PAGE:
+                        symPage = (symPage == 0) ? 1 : 0;
+                        buildLayout();
+                        relayout = true;
+                        break;
+                    case TK_OK:
+                        exitNow = true;
+                        done = true;
+                        break;
+                    case TK_ESC:
+                        current_text = "\x1B";
+                        exitNow = true;
+                        done = true;
+                        break;
+                }
+
+                vTaskDelay(pdMS_TO_TICKS(40));
+                if (!exitNow) {
+                    if (relayout) {
+                        redrawAll = true;
+                    } else {
+                        drawKey(*hit, false);
+                        if (headerChanged) drawHeader();
+                    }
+                }
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    // Drain any residual touch release before returning to the caller screen.
+    vTaskDelay(pdMS_TO_TICKS(120));
+    clearInputFlags();
+    tft.fillScreen(bgCol);
+    resetTftDisplay();
+    return current_text;
+}
+} // namespace
+#endif
+
 /// Opens a simple option menu to select the keyboard layout/language.
 /// The choice is stored in bruceConfig.keyboardLang and saved to flash.
 void setKeyboardLanguage() {
@@ -1429,6 +1994,9 @@ void setKeyboardLanguage() {
 /// Supported values: "QWERTY" (default), "AZERTY" (French), "QWERTZ" (German).
 /// Returns the user typed string, or the ASCII ESC character if cancelled.
 String keyboard(String current_text, int max_size, String textbox_title, bool mask_input) {
+#if defined(HAS_TOUCH) && !UI_COMPACT
+    return touchKeyboard(current_text, max_size, textbox_title, mask_input, KB_MODE_ABC, false);
+#else
     String lang = bruceConfig.keyboardLang;
     if (lang == "AZERTY") {
         return generalKeyboard<azerty_keyboard_height, azerty_keyboard_width>(
@@ -1444,22 +2012,31 @@ String keyboard(String current_text, int max_size, String textbox_title, bool ma
             current_text, max_size, textbox_title, qwerty_keyset, mask_input
         );
     }
+#endif
 }
 
 /// This calls a keyboard with the characters useful to write hexadecimal codes.
 /// Returns the user typed strings, return the ASCII ESC character if the operation was cancelled
 String hex_keyboard(String current_text, int max_size, String textbox_title, bool mask_input) {
+#if defined(HAS_TOUCH) && !UI_COMPACT
+    return touchKeyboard(current_text, max_size, textbox_title, mask_input, KB_MODE_HEX, true);
+#else
     return generalKeyboard<hex_keyboard_height, hex_keyboard_width>(
         current_text, max_size, textbox_title, hex_keyset, mask_input
     );
+#endif
 }
 
 /// This calls a numbers only keyboard. Returns the user typed strings, return the ASCII ESC character
 /// if the operation was cancelled
 String num_keyboard(String current_text, int max_size, String textbox_title, bool mask_input) {
+#if defined(HAS_TOUCH) && !UI_COMPACT
+    return touchKeyboard(current_text, max_size, textbox_title, mask_input, KB_MODE_NUM, true);
+#else
     return generalKeyboard<numpad_keyboard_height, numpad_keyboard_width>(
         current_text, max_size, textbox_title, numpad_keyset, mask_input
     );
+#endif
 }
 
 void powerOff() { displayWarning("Not available", true); }
