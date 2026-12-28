@@ -1015,7 +1015,7 @@ uint32_t usbListCallback(cmd *c) {
             serialDevice->print("F\t");
             serialDevice->print(fullPath);
             serialDevice->print("\t");
-            serialDevice->println((unsigned long long)sz);
+            serialDevice->println((size_t)sz);
         }
         yield();
     }
@@ -1068,18 +1068,15 @@ uint32_t usbGetCallback(cmd *c) {
         return false;
     }
 
-    serialDevice->print("<<<USB_FILE_BEGIN>>> ");
-    serialDevice->print((unsigned long long)totalSize);
-    serialDevice->print(" ");
-    serialDevice->println(crc);
+    serialDevice->printf("<<<USB_FILE_BEGIN>>> %llu %s\n", (unsigned long long)totalSize, crc.c_str());
 
     uint8_t rawBuf[384];
     char b64Buf[516];
     size_t n;
     while ((n = file.read(rawBuf, sizeof(rawBuf))) > 0) {
         size_t encLen = usbBase64Encode(rawBuf, n, b64Buf);
-        serialDevice->write((const uint8_t *)b64Buf, encLen);
-        serialDevice->write('\n');
+        serialDevice->write((uint8_t *)b64Buf, encLen);
+        serialDevice->println();
         yield();
     }
     file.close();
